@@ -17,6 +17,28 @@ export function isChannelId(value: unknown): value is ChannelId {
 
 export type Formality = 'formal' | 'informal';
 
+/**
+ * How a channel is interpreted.
+ *
+ * - `live`: a streaming speech-to-speech model translates while the speaker is still talking,
+ *   so its voice follows about three seconds behind instead of waiting for the sentence to
+ *   end. The sentence pipeline keeps running next to it: it writes the captions, and its voice
+ *   takes over for every sentence the live model does not cover.
+ * - `sentence`: each sentence is recognized, translated and spoken after it has ended. Slower,
+ *   but more exact (measured on the same recordings, the live model's translations scored 10
+ *   to 30 % lower), and every step can be steered (glossary, form of address, choice of voice).
+ *
+ * The choice is per channel because the two directions weigh this differently: what the other
+ * side hears from me should be exact, and I cannot check it; what I hear from them I can check
+ * against the captions, and following a long turn while it is spoken is worth more.
+ */
+export const ENGINES = ['live', 'sentence'] as const;
+export type Engine = (typeof ENGINES)[number];
+
+export function isEngine(value: unknown): value is Engine {
+  return typeof value === 'string' && (ENGINES as readonly string[]).includes(value);
+}
+
 export interface ChannelSettings {
   /** Language spoken on this channel. */
   sourceLang: LangCode;
@@ -28,6 +50,8 @@ export interface ChannelSettings {
   speak: boolean;
   /** Base speaking-rate multiplier, 1 = normal. The server may speed up further to catch up. */
   speechRate: number;
+  /** Which engine speaks on this channel. Where live is not possible the sentence pipeline speaks. */
+  engine: Engine;
 }
 
 export interface GlossaryEntry {
@@ -58,8 +82,22 @@ export const MAX_MEETING_CONTEXT_CHARS = 600;
 
 export const DEFAULT_SESSION_SETTINGS: SessionSettings = {
   channels: {
-    outgoing: { sourceLang: 'ur', targetLang: 'de', voice: 'auto', speak: true, speechRate: 1 },
-    incoming: { sourceLang: 'de', targetLang: 'ur', voice: 'auto', speak: true, speechRate: 1 },
+    outgoing: {
+      sourceLang: 'ur',
+      targetLang: 'de',
+      voice: 'auto',
+      speak: true,
+      speechRate: 1,
+      engine: 'sentence',
+    },
+    incoming: {
+      sourceLang: 'de',
+      targetLang: 'ur',
+      voice: 'auto',
+      speak: true,
+      speechRate: 1,
+      engine: 'live',
+    },
   },
   captionLangs: ['en'],
   formality: 'formal',
@@ -96,6 +134,7 @@ function sanitizeChannel(input: unknown, fallback: ChannelSettings): ChannelSett
       typeof raw.voice === 'string' && raw.voice.length > 0 && raw.voice.length <= 80 ? raw.voice : 'auto',
     speak: typeof raw.speak === 'boolean' ? raw.speak : fallback.speak,
     speechRate: clamp(rate, SPEECH_RATE_MIN, SPEECH_RATE_MAX),
+    engine: isEngine(raw.engine) ? raw.engine : fallback.engine,
   };
 }
 

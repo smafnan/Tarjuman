@@ -42,6 +42,13 @@ const STANDBY_MAX_AGE_MS = 20_000;
  * the connection from its start would expire just as the translation is ready.
  */
 const STANDBY_REFRESH_MS = 8_000;
+/**
+ * How many connections wait for requests. A translation is spoken in pieces, and the second
+ * piece is asked for while the first is still being synthesized: with a single waiting
+ * connection it paid for a handshake of its own, and came late whenever the first piece was
+ * short.
+ */
+const STANDBY_COUNT = 2;
 
 const WIN_EPOCH_SECONDS = 11_644_473_600;
 /** The v2 token hashes this fixed prefix followed by the time ticks and the client token. */
@@ -182,6 +189,8 @@ export interface EdgeTtsOptions {
   endpoint?: string;
   /** HTTP(S) proxy to tunnel the WebSocket through (company networks), e.g. from HTTPS_PROXY. */
   proxyUrl?: string;
+  /** How many connections `prepare` keeps waiting for requests (default: see STANDBY_COUNT). */
+  standbyConnections?: number;
   now?: () => number;
 }
 
@@ -264,15 +273,17 @@ export class EdgeTtsProvider implements TtsProvider {
   private readonly endpoint: string;
   private readonly agent: HttpsProxyAgent<string> | undefined;
   private readonly now: () => number;
+  private readonly standbyCount: number;
   /** Correction learned from the server's clock when a token is rejected. */
   private clockSkewMs = 0;
-  /** A connection opened ahead of the next request, and the timer that gives it up. */
-  private standby: { connection: EdgeConnection; expiry: ReturnType<typeof setTimeout> } | undefined;
+  /** Connections opened ahead of the next requests, oldest first, each with the timer that gives it up. */
+  private standby: { connection: EdgeConnection; expiry: ReturnType<typeof setTimeout> }[] = [];
 
   constructor(options: EdgeTtsOptions = {}) {
     this.endpoint = options.endpoint ?? DEFAULT_ENDPOINT;
     this.agent = options.proxyUrl ? new HttpsProxyAgent(options.proxyUrl) : undefined;
     this.now = options.now ?? Date.now;
+    this.standbyCount = Math.max(1, options.standbyConnections ?? STANDBY_COUNT);
   }
 
   isConfigured(): boolean {
@@ -295,48 +306,53 @@ export class EdgeTtsProvider implements TtsProvider {
   }
 
   /**
-   * Open a connection now, for the sentence that is about to be translated. Opening one
-   * takes about two thirds of a second, twice as long as the synthesis of a sentence, and
-   * the time until the translation exists is otherwise spent waiting.
+   * Open connections now, for the sentence that is about to be translated. Opening one
+   * takes about two thirds of a second, and the time until the translation exists is
+   * otherwise spent waiting.
    */
   prepare(): void {
-    const waiting = this.standby?.connection;
-    if (waiting && waiting.state !== 'closed' && this.now() - waiting.openedAt < STANDBY_REFRESH_MS) return;
-    this.dropStandby();
-    const connection = this.connect();
-    // A token rejected for a wrong clock is worth learning from even before a request.
-    connection.onFail = (error) => this.learnClock(error);
-    const expiry = setTimeout(() => {
-      if (this.standby?.connection === connection) this.dropStandby();
-    }, STANDBY_MAX_AGE_MS);
-    expiry.unref();
-    this.standby = { connection, expiry };
-  }
-
-  /** Give up the connection that was opened ahead, if any (shutdown, tests). */
-  close(): void {
-    this.dropStandby();
-  }
-
-  private dropStandby(): void {
-    if (!this.standby) return;
-    clearTimeout(this.standby.expiry);
-    this.standby.connection.close();
-    this.standby = undefined;
-  }
-
-  /** The connection opened ahead, if it is still usable. It is handed out once. */
-  private takeStandby(): EdgeConnection | undefined {
-    const standby = this.standby;
-    if (!standby) return undefined;
-    this.standby = undefined;
-    clearTimeout(standby.expiry);
-    const { connection } = standby;
-    if (connection.state === 'closed' || this.now() - connection.openedAt > STANDBY_MAX_AGE_MS) {
-      connection.close();
-      return undefined;
+    // Keep what will still be alive when the translation is ready; replace the rest.
+    const fresh = (entry: (typeof this.standby)[number]) =>
+      entry.connection.state !== 'closed' && this.now() - entry.connection.openedAt < STANDBY_REFRESH_MS;
+    for (const entry of this.standby.filter((candidate) => !fresh(candidate))) this.giveUp(entry);
+    while (this.standby.length < this.standbyCount) {
+      const connection = this.connect();
+      // A token rejected for a wrong clock is worth learning from even before a request.
+      connection.onFail = (error) => this.learnClock(error);
+      const entry = {
+        connection,
+        expiry: setTimeout(() => this.giveUp(entry), STANDBY_MAX_AGE_MS),
+      };
+      entry.expiry.unref();
+      this.standby.push(entry);
     }
-    return connection;
+  }
+
+  /** Give up the connections that were opened ahead, if any (shutdown, tests). */
+  close(): void {
+    for (const entry of [...this.standby]) this.giveUp(entry);
+  }
+
+  private giveUp(entry: (typeof this.standby)[number]): void {
+    const index = this.standby.indexOf(entry);
+    if (index === -1) return;
+    this.standby.splice(index, 1);
+    clearTimeout(entry.expiry);
+    entry.connection.close();
+  }
+
+  /** A connection opened ahead, if one is still usable. Each is handed out once, oldest first. */
+  private takeStandby(): EdgeConnection | undefined {
+    for (;;) {
+      const entry = this.standby.shift();
+      if (!entry) return undefined;
+      clearTimeout(entry.expiry);
+      const { connection } = entry;
+      if (connection.state !== 'closed' && this.now() - connection.openedAt <= STANDBY_MAX_AGE_MS) {
+        return connection;
+      }
+      connection.close();
+    }
   }
 
   async synthesize(request: TtsRequest): Promise<TtsResult> {

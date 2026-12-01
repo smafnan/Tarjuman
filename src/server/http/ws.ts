@@ -14,7 +14,7 @@ import {
 import { CHANNEL_IDS } from '../../shared/settings';
 import { InterpreterSession } from '../pipeline/session';
 import type { Services } from '../services';
-import { parseAudioHeader, parseClientMessage } from './messages';
+import { isLiveAudioFrame, parseAudioHeader, parseClientMessage, parseLiveAudioHeader } from './messages';
 import { checkRequestOrigin, safeEqual } from './security';
 
 /**
@@ -40,12 +40,18 @@ function toBuffer(data: RawData): Buffer {
 
 export class ConnectionHub {
   private readonly sockets = new Set<WebSocket>();
+  private readonly sessions = new Set<InterpreterSession>();
 
   constructor(private readonly services: Services) {
     // Tell every open call when a provider goes into or comes out of cooldown.
     services.onStatusChange(() =>
       this.broadcast({ type: 'providers.status', providers: services.providerStatus() }),
     );
+    // New keys deserve a fresh start for the live engine too: a call that is running picks
+    // up a key that was just added, and stops resting over one that was rejected.
+    services.keys.onChange(() => {
+      for (const session of this.sessions) session.resetLiveHealth();
+    });
   }
 
   get size(): number {
@@ -98,6 +104,8 @@ export class ConnectionHub {
     this.sockets.add(socket);
     let started = false;
     let alive = true;
+    /** Said once per stall, not once per piece of audio: the live voice sends four a second. */
+    let notReading = false;
 
     const session = new InterpreterSession({
       chains: this.services.chains,
@@ -108,14 +116,19 @@ export class ConnectionHub {
         sendBinary: (frame) => {
           if (socket.readyState !== socket.OPEN) return false;
           if (socket.bufferedAmount > MAX_BUFFERED_BYTES) {
-            log.warn({ buffered: socket.bufferedAmount }, 'browser is not reading; dropping audio');
+            if (!notReading) {
+              log.warn({ buffered: socket.bufferedAmount }, 'browser is not reading; dropping audio');
+            }
+            notReading = true;
             return false;
           }
+          notReading = false;
           socket.send(frame, { binary: true });
           return true;
         },
       },
     });
+    this.sessions.add(session);
 
     const protocolError = (message: string, fatal = false) => {
       send({ type: 'error', code: 'protocol', message, fatal });
@@ -155,8 +168,14 @@ export class ConnectionHub {
           return session.submitText(message.id, message.channel, message.text);
         case 'utterance.cancel':
           return session.cancel(message.id);
+        case 'utterance.commit':
+          return session.commit(message.id, message.channel);
         case 'speech.start':
           return session.prepare(message.channel);
+        case 'live.open':
+          return session.openLive(message.channel);
+        case 'live.close':
+          return session.closeLive(message.channel);
       }
     };
 
@@ -167,6 +186,11 @@ export class ConnectionHub {
         frame = decodeBinaryFrame(bytes);
       } catch (error) {
         return protocolError(error instanceof ProtocolError ? error.message : 'malformed binary frame');
+      }
+      if (isLiveAudioFrame(frame.header)) {
+        const live = parseLiveAudioHeader(frame.header, frame.payload.byteLength);
+        if (!live.ok) return protocolError(live.error);
+        return session.pushLiveAudio(live.value.channel, bytesToPcm16(frame.payload), live.value.speech);
       }
       const header = parseAudioHeader(frame.header);
       if (!header.ok) return protocolError(header.error);
@@ -198,6 +222,7 @@ export class ConnectionHub {
     const cleanup = () => {
       clearInterval(heartbeat);
       this.sockets.delete(socket);
+      this.sessions.delete(session);
       session.close();
     };
     socket.on('close', () => {

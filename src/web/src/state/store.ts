@@ -2,6 +2,8 @@ import { create } from 'zustand';
 
 import { DEFAULT_SESSION_SETTINGS, sanitizeSessionSettings, type ChannelId } from '../../../shared/settings';
 import {
+  CALL_APPS,
+  MAX_LIVE_CAPTION_CHARS,
   PAUSE_MS_MAX,
   PAUSE_MS_MIN,
   type AppState,
@@ -47,6 +49,7 @@ export const DEFAULT_LOCAL_SETTINGS: LocalSettings = {
   vadSensitivity: 'normal',
   pauseMs: 650,
   browserTtsFallback: true,
+  callApp: 'teams-web',
   ui: { theme: 'dark', urduFont: 'nastaliq', captionScale: 1 },
 };
 
@@ -113,6 +116,7 @@ export function sanitizeLocalSettings(input: unknown): LocalSettings {
     vadSensitivity: oneOf(raw.vadSensitivity, ['low', 'normal', 'high'] as const, d.vadSensitivity),
     pauseMs: num(raw.pauseMs, d.pauseMs, PAUSE_MS_MIN, PAUSE_MS_MAX),
     browserTtsFallback: bool(raw.browserTtsFallback, d.browserTtsFallback),
+    callApp: oneOf(raw.callApp, CALL_APPS, d.callApp),
     ui: {
       theme: oneOf(ui.theme, ['system', 'light', 'dark'] as const, d.ui.theme),
       urduFont: oneOf(ui.urduFont, ['nastaliq', 'naskh'] as const, d.ui.urduFont),
@@ -155,6 +159,12 @@ export function initialChannelRuntime(): ChannelRuntime {
     sinkLabel: null,
     sinkOk: true,
     outputBlocked: false,
+    live: 'off',
+    liveNote: null,
+    liveSource: '',
+    liveTarget: '',
+    liveLagMs: null,
+    captureWarning: null,
   };
 }
 
@@ -199,6 +209,34 @@ export function patchChannel(channel: ChannelId, patch: Partial<ChannelRuntime>)
     if (!changed) return state;
     return { channels: { ...state.channels, [channel]: { ...current, ...patch } } };
   });
+}
+
+/**
+ * The end of `text`, at most `maxChars` long and starting at a word: a running line shows the
+ * latest words, and half a word at its start reads as a mistake.
+ */
+export function tailAtWord(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const cut = text.length - maxChars;
+  const tail = text.slice(cut);
+  // The cut fell between two words: nothing is halved.
+  if (/\s/.test(text.charAt(cut - 1))) return tail.trimStart();
+  const space = tail.search(/\s/);
+  // One word longer than the line (or a script written without spaces): better halved than gone.
+  if (space === -1) return tail;
+  const fromNextWord = tail.slice(space).trimStart();
+  return fromNextWord === '' ? tail : fromNextWord;
+}
+
+/**
+ * Add the live engine's next words to a channel's running line: what it hears (`source`) or
+ * what it is saying (`target`). Only the end of the line is kept.
+ */
+export function appendLiveCaption(channel: ChannelId, kind: 'source' | 'target', text: string): void {
+  if (text === '') return;
+  const key = kind === 'source' ? 'liveSource' : 'liveTarget';
+  const line = useAppStore.getState().channels[channel][key];
+  patchChannel(channel, { [key]: tailAtWord((line + text).trimStart(), MAX_LIVE_CAPTION_CHARS) });
 }
 
 /**

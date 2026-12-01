@@ -11,10 +11,12 @@ const WEB_ROOT = path.resolve(import.meta.dirname, 'src/web');
 // The same .env the server reads (UTF-16 files from PowerShell included), so a changed PORT moves the proxy with it.
 loadEnvFile(path.join(import.meta.dirname, '.env'));
 const SERVER = `http://127.0.0.1:${process.env.PORT || '8787'}`;
+// Its own setting, so that two copies of the project can be developed side by side.
+const WEB_PORT = Number(process.env.WEB_PORT) || 5173;
 
 /**
  * The web app lives in src/web and is built into dist/web, which the Node server serves.
- * In development Vite serves the app on :5173 and proxies /api and /ws to the server.
+ * In development Vite serves the app on :5173 (WEB_PORT) and proxies /api and /ws to the server.
  */
 export default defineConfig({
   root: WEB_ROOT,
@@ -51,7 +53,7 @@ export default defineConfig({
     assetsInlineLimit: (file) => (file.endsWith('.woff2') || file.endsWith('.woff') ? false : undefined),
   },
   server: {
-    port: 5173,
+    port: WEB_PORT,
     strictPort: true,
     proxy: {
       '/api': { target: SERVER, changeOrigin: false },

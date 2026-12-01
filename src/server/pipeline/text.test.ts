@@ -252,7 +252,33 @@ describe('splitForSpeech', () => {
     const chunks = splitForSpeech(text, 'ur');
     expect(chunks.length).toBeGreaterThan(1);
     expect(join(chunks)).toBe(text);
-    for (const chunk of chunks) expect(chunk.endsWith('۔')).toBe(true);
+    // The first chunk is cut short on purpose (see below); the others end with their sentence.
+    for (const chunk of chunks.slice(1)) expect(chunk.endsWith('۔')).toBe(true);
+  });
+
+  it('keeps the first Urdu chunk to about a clause, because the Urdu voice is slow to start', () => {
+    // No comma anywhere, as Urdu is mostly written: the cut falls before a word one breathes at.
+    const sentence = 'ہم اگلے ہفتے نیا ورژن جاری کریں گے اور اس کے بعد ٹیم کے ساتھ ایک میٹنگ ہوگی۔';
+    const chunks = splitForSpeech(sentence, 'ur');
+    expect(chunks).toEqual([
+      'ہم اگلے ہفتے نیا ورژن جاری کریں گے',
+      'اور اس کے بعد ٹیم کے ساتھ ایک میٹنگ ہوگی۔',
+    ]);
+    expect(chunks[0]!.length).toBeLessThanOrEqual(55);
+
+    // A comma is the better place when there is one.
+    const withComma =
+      'اگر ٹیسٹ کامیاب رہے، تو ہم اگلے ہفتے منگل کو نیا ورژن جاری کریں گے اور سب کو بتائیں گے۔';
+    expect(splitForSpeech(withComma, 'ur')[0]).toBe('اگر ٹیسٹ کامیاب رہے،');
+
+    // Nowhere to cut: the sentence is spoken whole rather than broken inside a clause.
+    const dense = 'ہمارے نئے سافٹ ویئر کا تازہ ترین ورژن اگلے ہفتے منگل کی صبح دس بجے جاری ہوگا۔';
+    expect(splitForSpeech(dense, 'ur')).toEqual([dense]);
+
+    // German and English answer as fast for a long sentence as for a short one: not cut.
+    const german =
+      'Wir veröffentlichen die neue Version am Dienstag nächster Woche und informieren danach das Team.';
+    expect(splitForSpeech(german, 'de')).toEqual([german]);
   });
 
   it('does not cut after abbreviations, ordinals or inside numbers', () => {

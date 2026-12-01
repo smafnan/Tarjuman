@@ -140,11 +140,14 @@ async function fakeService(
   server.on('connection', (socket) => {
     received.length = 0;
     const current = attempt++;
+    // Counted per connection: several can be waiting at once, each for its own request.
+    const own: string[] = [];
     socket.on('message', (data, isBinary) => {
       if (isBinary) return;
       received.push(data.toString());
+      own.push(data.toString());
       // The client sends the config, then the SSML; answer once both are in.
-      if (received.length === 2) behaviour(socket, received, current);
+      if (own.length === 2) behaviour(socket, own, current);
     });
   });
   await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -333,10 +336,31 @@ describe('EdgeTtsProvider: a connection opened ahead of the request', () => {
     expect(condition()).toBe(true);
   };
 
-  it('is opened by prepare(), configured at once, and then used for the request', async () => {
+  it('keeps two waiting by default: a translation is spoken in pieces, and the second is asked for at once', async () => {
     service = await fakeService(speakNormally);
     const opened = service;
     provider = new EdgeTtsProvider({ endpoint: service.url });
+
+    provider.prepare();
+    provider.prepare();
+    await until(() => opened.received.length === 2);
+    expect(opened.upgrades).toHaveLength(2);
+
+    // Both pieces go out on connections that were waiting; a third piece opens its own.
+    await Promise.all([provider.synthesize(request()), provider.synthesize(request())]);
+    expect(opened.upgrades).toHaveLength(2);
+    await provider.synthesize(request());
+    expect(opened.upgrades).toHaveLength(3);
+
+    // Announced again: both places are filled again.
+    provider.prepare();
+    await until(() => opened.upgrades.length === 5);
+  });
+
+  it('is opened by prepare(), configured at once, and then used for the request', async () => {
+    service = await fakeService(speakNormally);
+    const opened = service;
+    provider = new EdgeTtsProvider({ endpoint: service.url, standbyConnections: 1 });
 
     provider.prepare();
     await until(() => opened.received.length === 1);
@@ -352,7 +376,7 @@ describe('EdgeTtsProvider: a connection opened ahead of the request', () => {
 
   it('is used even when the request arrives before the handshake has finished', async () => {
     service = await fakeService(speakNormally);
-    provider = new EdgeTtsProvider({ endpoint: service.url });
+    provider = new EdgeTtsProvider({ endpoint: service.url, standbyConnections: 1 });
     provider.prepare();
     const result = await provider.synthesize(request());
     expect(Buffer.from(result.audio).toString()).toBe('first-second');
@@ -362,7 +386,7 @@ describe('EdgeTtsProvider: a connection opened ahead of the request', () => {
   it('is opened once however often prepare() is called, and serves one request only', async () => {
     service = await fakeService(speakNormally);
     const opened = service;
-    provider = new EdgeTtsProvider({ endpoint: service.url });
+    provider = new EdgeTtsProvider({ endpoint: service.url, standbyConnections: 1 });
     provider.prepare();
     provider.prepare();
     provider.prepare();
@@ -378,7 +402,7 @@ describe('EdgeTtsProvider: a connection opened ahead of the request', () => {
     service = await fakeService(speakNormally);
     const opened = service;
     let time = Date.UTC(2026, 10, 11, 9, 0, 0);
-    provider = new EdgeTtsProvider({ endpoint: service.url, now: () => time });
+    provider = new EdgeTtsProvider({ endpoint: service.url, standbyConnections: 1, now: () => time });
 
     // A long sentence: announced when it starts ...
     provider.prepare();
@@ -398,7 +422,7 @@ describe('EdgeTtsProvider: a connection opened ahead of the request', () => {
     service = await fakeService(speakNormally);
     const opened = service;
     let time = Date.UTC(2026, 10, 11, 9, 0, 0);
-    provider = new EdgeTtsProvider({ endpoint: service.url, now: () => time });
+    provider = new EdgeTtsProvider({ endpoint: service.url, standbyConnections: 1, now: () => time });
     provider.prepare();
     await until(() => opened.received.length === 1);
 
@@ -411,7 +435,7 @@ describe('EdgeTtsProvider: a connection opened ahead of the request', () => {
   it('is replaced by a fresh connection when the service has closed it in the meantime', async () => {
     service = await fakeService(speakNormally);
     const opened = service;
-    provider = new EdgeTtsProvider({ endpoint: service.url });
+    provider = new EdgeTtsProvider({ endpoint: service.url, standbyConnections: 1 });
     provider.prepare();
     await until(() => opened.received.length === 1);
     // The far side gives the idle connection up.
@@ -432,7 +456,7 @@ describe('EdgeTtsProvider: a connection opened ahead of the request', () => {
     service = await fakeService(speakNormally, { rejectFirst: 1, date: serverDate });
     const opened = service;
     const localTime = Date.UTC(2026, 10, 11, 9, 0, 0);
-    provider = new EdgeTtsProvider({ endpoint: service.url, now: () => localTime });
+    provider = new EdgeTtsProvider({ endpoint: service.url, standbyConnections: 1, now: () => localTime });
 
     provider.prepare();
     await until(() => opened.upgrades.length === 1);
@@ -447,7 +471,7 @@ describe('EdgeTtsProvider: a connection opened ahead of the request', () => {
   it('gives the connection up when the provider is closed', async () => {
     service = await fakeService(speakNormally);
     const opened = service;
-    provider = new EdgeTtsProvider({ endpoint: service.url });
+    provider = new EdgeTtsProvider({ endpoint: service.url, standbyConnections: 1 });
     provider.prepare();
     await until(() => opened.received.length === 1);
     provider.close();

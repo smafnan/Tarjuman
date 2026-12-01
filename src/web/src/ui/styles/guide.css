@@ -1,0 +1,53 @@
+/*
+ * The setup guide: choosing the calling app and the steps written for it.
+ */
+
+.guide-apps {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 22px;
+}
+
+.guide-apps .segmented__options {
+  flex-wrap: wrap;
+}
+
+.guide-apps .segmented__option {
+  flex: 1 1 auto;
+}
+
+/* Which side of the connection the next lines are about. */
+.guide-side {
+  margin: 6px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+  color: var(--text-muted);
+  font: 560 10.5px / 1.3 var(--font-display);
+  font-stretch: 135%;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+
+/* The one rule that settles most mistakes: a ruled line, not a box. */
+.guide-rule {
+  margin: 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--text);
+  font-weight: 560;
+}
+
+.guide-warning {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 10px 12px;
+  border-left: 2px solid var(--warn);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.guide-warning p {
+  margin: 0;
+  font-weight: 560;
+}

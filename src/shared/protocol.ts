@@ -7,8 +7,11 @@
  *   [ uint32 big-endian: header length N ][ N bytes: UTF-8 JSON header ][ payload bytes ]
  *
  * - browser -> server: header `AudioUtteranceHeader`, payload = PCM signed 16-bit LE mono
+ *   (one whole utterance), or header `LiveAudioHeader`, payload = the same format, about a
+ *   tenth of a second of a channel's audio for the live engine
  * - server -> browser: header `SpeechChunkHeader`, payload = one complete, independently
- *   decodable audio file (MP3 unless `mime` says otherwise)
+ *   decodable audio file (MP3 unless `mime` says otherwise), or header `LiveSpeechHeader`,
+ *   payload = PCM signed 16-bit LE mono, the next piece of the live engine's voice
  *
  * This module is dependency-free and runs unchanged in Node and in the browser.
  */
@@ -16,7 +19,7 @@
 import type { LangCode } from './languages';
 import type { ChannelId, SessionSettings } from './settings';
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export const WS_PATH = '/ws';
 
@@ -38,6 +41,8 @@ export const LIMITS = {
   maxHeaderBytes: 16 * 1024,
   /** More queued speech than this makes no difference to anything done with the number. */
   maxPlaybackLagMs: 600_000,
+  /** A live audio frame holds about 100 ms; one longer than this is refused. */
+  maxLiveFrameMs: 1_000,
 } as const;
 
 // ---------------------------------------------------------------------------------------
@@ -81,11 +86,31 @@ export interface VoiceInfo {
   gender: 'female' | 'male';
 }
 
+/**
+ * What the live engine is doing for one channel.
+ * - `off`: not asked for (the call is interpreted sentence by sentence, or capture is stopped)
+ * - `connecting`: a session with the live model is being opened
+ * - `ready`: audio is being interpreted as it is spoken
+ * - `unavailable`: asked for, but not possible right now (`detail` says why); the sentence
+ *   pipeline speaks instead until the server reports `ready` again
+ */
+export type LiveState = 'off' | 'connecting' | 'ready' | 'unavailable';
+
+/** Whether this server can interpret live at all. */
+export interface LiveInfo {
+  available: boolean;
+  /** Human-readable name of the live model, or null when there is none. */
+  label: string | null;
+  /** Why it is not available, in words for the user. */
+  detail?: string;
+}
+
 export interface ServerInfo {
   name: 'tarjuman';
   version: string;
   protocol: number;
   providers: Record<ProviderKind, ProviderStatus[]>;
+  live: LiveInfo;
   voices: VoiceInfo[];
   /** True when API keys can be saved from the Settings dialog. */
   keysWritable: boolean;
@@ -104,14 +129,30 @@ export type ClientMessage =
   | { type: 'session.reset' }
   /** Typed text, interpreted exactly like a spoken utterance on `channel`. */
   | { type: 'utterance.text'; id: string; channel: ChannelId; text: string }
-  /** Abandon an utterance that is still being processed. */
+  /**
+   * Abandon an utterance that is still being processed, or withdraw one that was sent ahead
+   * (`AudioUtteranceHeader.early`) because the speaker went on talking.
+   */
   | { type: 'utterance.cancel'; id: string }
+  /**
+   * The utterance that was sent ahead under `id` is over as it was sent: the pause that ends
+   * an utterance has passed and nothing more was said. From here on it is an ordinary utterance.
+   */
+  | { type: 'utterance.commit'; id: string; channel: ChannelId }
   /**
    * Someone has started to speak on `channel`: an utterance will follow in about a second.
    * A hint only. The server uses the time to open its connections to the providers, so the
    * utterance itself does not wait for a TLS handshake.
    */
   | { type: 'speech.start'; channel: ChannelId }
+  /**
+   * Capture of `channel` is running and its audio may be interpreted live: open a session
+   * with the live model for it. Answered with `live.state`. Has no effect while the session
+   * settings ask for the sentence engine.
+   */
+  | { type: 'live.open'; channel: ChannelId }
+  /** Capture of `channel` stopped, or live is no longer wanted for it. */
+  | { type: 'live.close'; channel: ChannelId }
   | { type: 'ping'; t: number };
 
 export interface AudioUtteranceHeader {
@@ -127,6 +168,27 @@ export interface AudioUtteranceHeader {
   forcedSplit: boolean;
   /** How much translated speech for this channel is still queued in the browser. */
   playbackLagMs: number;
+  /**
+   * True when this is sent ahead, at the first short pause, before the utterance is known to
+   * be over. The server may use the wait to start recognizing, but shows and says nothing
+   * until `utterance.commit` names the same id; `utterance.cancel` withdraws it (the speaker
+   * went on, and the whole utterance follows later under a new id).
+   */
+  early?: boolean;
+}
+
+/**
+ * Header of a piece of a channel's audio for the live engine. The browser sends these while
+ * somebody speaks, a short lead-in before, and a few seconds after (the live model says the
+ * end of a sentence only once it has heard silence). The same audio still arrives as an
+ * `utterance.audio` when the utterance is over.
+ */
+export interface LiveAudioHeader {
+  type: 'live.audio';
+  channel: ChannelId;
+  sampleRate: number;
+  /** False for the lead-in and for the audio after the speech: nobody is speaking in it. */
+  speech: boolean;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -197,6 +259,11 @@ export type ServerMessage =
        * be delivered to the browser (it had stopped reading), so only part of it was heard.
        */
       notSpoken?: 'late' | 'incomplete';
+      /**
+       * Set when the live engine spoke this utterance while it was being said, so the
+       * sentence pipeline sent no voice of its own for it.
+       */
+      spokenBy?: 'live';
     }
   | { type: 'utterance.dropped'; id: string; channel: ChannelId; reason: DropReason; detail?: string }
   | {
@@ -208,6 +275,12 @@ export type ServerMessage =
       message: string;
     }
   | { type: 'providers.status'; providers: Record<ProviderKind, ProviderStatus[]> }
+  | { type: 'live.state'; channel: ChannelId; state: LiveState; detail?: string }
+  /**
+   * The live engine's running words on `channel`: what it hears (`source`) or what it is
+   * saying (`target`). `text` continues the text sent before it for that channel and kind.
+   */
+  | { type: 'live.caption'; channel: ChannelId; kind: 'source' | 'target'; text: string }
   /** Session-level error. `fatal` errors are followed by the server closing the socket. */
   | { type: 'error'; code: ErrorCode; message: string; fatal: boolean }
   | { type: 'pong'; t: number };
@@ -229,6 +302,20 @@ export interface SpeechChunkHeader {
   voice: string;
 }
 
+/**
+ * Header of the next piece of the live engine's voice for `channel`. The pieces follow each
+ * other without a gap; long silences are left out by the server.
+ */
+export interface LiveSpeechHeader {
+  type: 'live.speech';
+  channel: ChannelId;
+  sampleRate: number;
+  /** Counts up by one per piece and channel, from 0 for each live session. */
+  seq: number;
+}
+
+export type BinaryFrameHeader = AudioUtteranceHeader | LiveAudioHeader | SpeechChunkHeader | LiveSpeechHeader;
+
 // ---------------------------------------------------------------------------------------
 // Binary framing
 // ---------------------------------------------------------------------------------------
@@ -243,10 +330,7 @@ export class ProtocolError extends Error {
   }
 }
 
-export function encodeBinaryFrame(
-  header: AudioUtteranceHeader | SpeechChunkHeader,
-  payload: Uint8Array,
-): Uint8Array {
+export function encodeBinaryFrame(header: BinaryFrameHeader, payload: Uint8Array): Uint8Array {
   const headerBytes = textEncoder.encode(JSON.stringify(header));
   if (headerBytes.byteLength > LIMITS.maxHeaderBytes) {
     throw new ProtocolError(`binary frame header too large (${headerBytes.byteLength} bytes)`);

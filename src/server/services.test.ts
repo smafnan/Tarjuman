@@ -45,16 +45,18 @@ describe('createServices', () => {
       'groq-whisper-large-v3',
       'groq-whisper-large-v3-turbo',
     ]);
+    // Gemma after the Groq models: a translator that hung when measured must not step in first.
     expect(ids(s.chains.mt.providers)).toEqual([
       'gemini-flash-lite',
-      'gemma',
       'groq-gpt-oss-120b',
       'groq-qwen3-8-27b',
       'groq-gpt-oss-20b',
+      'gemma',
       'custom',
       'mymemory',
     ]);
-    expect(ids(s.chains.tts.providers)).toEqual(['azure', 'edge']);
+    // The speech model last: a safety net of three requests a minute, not the voice of a call.
+    expect(ids(s.chains.tts.providers)).toEqual(['azure', 'edge', 'gemini-tts']);
     expect(s.warnings).toEqual([]);
   });
 
@@ -128,21 +130,97 @@ describe('createServices', () => {
 });
 
 describe('how long a recognizer may take before a second one is started', () => {
+  it('has the live model but does not offer it without the Gemini key, and says which key is missing', async () => {
+    const without = await services({});
+    expect(without.chains.live?.id).toBe('gemini-live-translate');
+    expect(without.chains.live?.isConfigured()).toBe(false);
+    const info = without.info().live;
+    expect(info).toMatchObject({ available: false, label: 'Google · gemini-3.5-live-translate-preview' });
+    expect(info.detail).toContain('GEMINI_API_KEY');
+    expect(without.chains.liveNote).toBe(info.detail);
+
+    const withKey = await services({ GEMINI_API_KEY: 'test-key' });
+    expect(withKey.info().live).toEqual({
+      available: true,
+      label: 'Google · gemini-3.5-live-translate-preview',
+    });
+  });
+
+  it('takes the live model from LIVE_MODEL', async () => {
+    const s = await services({ GEMINI_API_KEY: 'test-key', LIVE_MODEL: 'live-next' });
+    expect(s.info().live).toEqual({ available: true, label: 'Google · live-next' });
+  });
+
+  it('never has a live model with LIVE_ENGINE=off, key or no key, mock or not', async () => {
+    const environments: Record<string, string>[] = [
+      { GEMINI_API_KEY: 'test-key' },
+      {},
+      { TARJUMAN_MOCK: '1' },
+    ];
+    for (const env of environments) {
+      const s = await services({ ...env, LIVE_ENGINE: 'off' });
+      expect(s.chains.live).toBeUndefined();
+      expect(s.info().live).toEqual({ available: false, label: null, detail: s.chains.liveNote });
+      expect(s.chains.liveNote).toContain('LIVE_ENGINE=off');
+      expect(await s.checkLive()).toMatchObject({ outcome: 'skipped', label: null });
+    }
+  });
+
+  it('uses the offline live interpreter in mock mode', async () => {
+    const s = await services({ TARJUMAN_MOCK: '1', LIVE_MODEL: 'ignored' });
+    expect(s.chains.live?.id).toBe('mock-live');
+    expect(s.info().live).toEqual({ available: true, label: 'Mock live interpreter (offline tone)' });
+    expect(await s.checkLive()).toMatchObject({
+      outcome: 'ok',
+      label: 'Mock live interpreter (offline tone)',
+    });
+  });
+
+  it('skips the check of the live model without its key instead of calling the service', async () => {
+    const s = await services({});
+    expect(await s.checkLive()).toEqual({
+      label: 'Google · gemini-3.5-live-translate-preview',
+      outcome: 'skipped',
+      ms: 0,
+      detail: 'GEMINI_API_KEY is not set',
+    });
+  });
+
   it('gives the recognizer that also translates a second longer than plain recognizers', async () => {
     const s = await services({});
     const [oneCall, whisper] = s.chains.stt.providers;
     expect(s.chains.sttHedgeMs?.(oneCall!, 0)).toBe(3_500);
-    expect(s.chains.sttHedgeMs?.(whisper!, 0)).toBe(2_500);
+    expect(s.chains.sttHedgeMs?.(whisper!, 0)).toBe(1_500);
     // It writes the transcript and the translations, so a long utterance takes it longer;
     // Whisper's time hardly depends on the length.
     expect(s.chains.sttHedgeMs?.(oneCall!, 10_000)).toBe(4_700);
-    expect(s.chains.sttHedgeMs?.(whisper!, 10_000)).toBe(2_500);
+    expect(s.chains.sttHedgeMs?.(whisper!, 10_000)).toBe(1_500);
+  });
+
+  it('lets the pure recognizers run ahead and write the second opinion for Urdu, the quick one first', async () => {
+    const s = await services({});
+    const roles = s.chains.recognizers!;
+    const [oneCall, whisper, turbo] = s.chains.stt.providers;
+    expect([oneCall, whisper, turbo].map((p) => roles.ahead(p!))).toEqual([false, true, true]);
+    expect(roles.opinionRank(turbo!)).toBeLessThan(roles.opinionRank(whisper!));
+    expect(roles.takesSecondOpinion(oneCall!)).toBe(true);
+    expect(roles.takesSecondOpinion(whisper!)).toBe(false);
+    expect((['ur', 'de', 'en'] as const).map((lang) => roles.wantsSecondOpinion(lang))).toEqual([
+      true,
+      false,
+      false,
+    ]);
+    // An explicit order is taken literally: nobody is asked for a second opinion.
+    const explicit = await services({ STT_PROVIDERS: 'gemini-audio,groq-whisper-large-v3' });
+    expect(explicit.chains.recognizers!.wantsSecondOpinion('ur')).toBe(false);
   });
 
   it('treats it like any other recognizer when it is not allowed to translate', async () => {
     const s = await services({ MT_PROVIDERS: 'groq-gpt-oss-120b' });
     expect(s.chains.recognizerMayTranslate).toBe(false);
+    // Still longer than Whisper gets: a transcript alone takes this model about 1.8 s.
     expect(s.chains.sttHedgeMs?.(s.chains.stt.providers[0]!, 10_000)).toBe(2_500);
+    expect(s.chains.sttHedgeMs?.(s.chains.stt.providers[1]!, 10_000)).toBe(1_500);
   });
 });
 

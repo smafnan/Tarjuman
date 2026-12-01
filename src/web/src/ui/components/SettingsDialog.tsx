@@ -22,12 +22,17 @@ import {
   MAX_GLOSSARY_ENTRIES,
   MAX_GLOSSARY_TERM_CHARS,
   MAX_MEETING_CONTEXT_CHARS,
+  type ChannelId,
+  type Engine,
   type GlossaryEntry,
 } from '../../../../shared/settings';
 import { useAppStore } from '../../state/store';
 import { PAUSE_MS_MAX, PAUSE_MS_MIN } from '../../state/types';
 import { controller } from '../controller';
+import { sessionChannelPatch } from '../lib/channels';
+import { engineLine, ENGINE_LABEL_LONG } from '../lib/engine';
 import { errorMessage } from '../lib/format';
+import { choosePair, pairOf, pairPatch, type PairSide } from '../lib/languages';
 import { PROVIDER_KIND_LABEL } from '../lib/providers';
 import { nextTab } from '../lib/tabs';
 import { Segmented, SelectField, Slider, Spinner, Switch } from './controls';
@@ -453,31 +458,106 @@ function MeetingContext() {
   );
 }
 
+/**
+ * Live or sentence by sentence for one side. The one line under the switch is the same one
+ * the console shows; the facts for both ways are set out once, below the two switches.
+ */
+function EngineChoice({ channel }: { channel: ChannelId }) {
+  const engine = useAppStore((state) => state.settings.session.channels[channel].engine);
+  const server = useAppStore((state) => state.server?.live ?? null);
+  const runtime = useAppStore((state) => state.channels[channel]);
+  const line = engineLine({
+    channel,
+    engine,
+    server,
+    live: runtime.live,
+    liveNote: runtime.liveNote,
+    capturing: runtime.capture === 'capturing',
+  });
+  return (
+    <div className={`engine-choice engine-choice--${channel}`}>
+      <Segmented<Engine>
+        label={channel === 'outgoing' ? 'Your side: what you speak' : 'Their side: what they speak'}
+        value={engine}
+        options={[
+          { value: 'live', label: ENGINE_LABEL_LONG.live },
+          { value: 'sentence', label: ENGINE_LABEL_LONG.sentence },
+        ]}
+        onChange={(next) => controller().updateSettings(sessionChannelPatch(channel, { engine: next }))}
+      />
+      <p className={`field__note${line.tone === 'warn' ? ' field__note--warn' : ''}`}>{line.text}</p>
+    </div>
+  );
+}
+
+function Engines() {
+  const server = useAppStore((state) => state.server?.live ?? null);
+  return (
+    <div className="stack stack--tight engines">
+      <h3 className="section-title">How each side is interpreted</h3>
+      <p className="muted small">
+        The two sides are chosen separately: what the other person hears from you should be exact, and you
+        cannot check it; what you hear from them you can check against the captions, and following a long turn
+        while it is spoken is worth more.
+      </p>
+      <div className="engine-choices">
+        <EngineChoice channel="outgoing" />
+        <EngineChoice channel="incoming" />
+      </div>
+      <dl className="engine-facts">
+        <div>
+          <dt>Live</dt>
+          <dd>
+            Starts speaking while the other person is still talking: the voice starts about 3 s after the
+            speaker begins and ends 2.5 to 3 s after they stop. On the same recordings its translations scored
+            10 to 30 % lower than sentence by sentence.
+            {server?.label ? ` Model: ${server.label}.` : ''}
+          </dd>
+        </div>
+        <div>
+          <dt>Sentence by sentence</dt>
+          <dd>
+            Each sentence is recognized, translated and then spoken once it has ended: the voice starts 2 to 4
+            s after the sentence. This is the most exact way, and every step can be steered.
+          </dd>
+        </div>
+        <div>
+          <dt>In both</dt>
+          <dd>
+            The sentence steps still write the conversation, and their voice takes over whenever live cannot
+            speak. The glossary, the form of address and the choice of voice apply to that conversation text
+            and to the sentence voice, not to the live voice.
+          </dd>
+        </div>
+        <div>
+          <dt>Privacy</dt>
+          <dd>
+            On Google&apos;s free tier, Google may use the audio to improve its products, as with the other
+            free Google steps.
+          </dd>
+        </div>
+      </dl>
+    </div>
+  );
+}
+
 function LanguagesTab() {
   const session = useAppStore((state) => state.settings.session);
-  const mine = session.channels.outgoing.sourceLang;
-  const theirs = session.channels.outgoing.targetLang;
+  const pair = pairOf(session);
+  const mine = pair.mine;
+  const theirs = pair.theirs;
+  // All three are offered on both sides: choosing the one the other side has swaps the two.
   const options = LANG_CODES.map((code) => ({
     value: code,
     label: `${LANGUAGES[code].name} · ${LANGUAGES[code].nativeName}`,
   }));
 
-  /** Both channels always mirror each other: what I speak is what they hear translated, and vice versa. */
-  const setPair = (nextMine: LangCode, nextTheirs: LangCode) => {
-    if (nextMine === nextTheirs) return;
-    controller().updateSettings({
-      session: {
-        channels: {
-          outgoing: { sourceLang: nextMine, targetLang: nextTheirs, voice: 'auto' },
-          incoming: { sourceLang: nextTheirs, targetLang: nextMine, voice: 'auto' },
-        },
-        // A caption in a language that is already spoken or heard would be redundant.
-        captionLangs: session.captionLangs.filter((lang) => lang !== nextMine && lang !== nextTheirs),
-      },
-    });
-  };
-
   const captionChoices = LANG_CODES.filter((code) => code !== mine && code !== theirs);
+
+  const choose = (side: PairSide, lang: LangCode) => {
+    const patch = pairPatch(session, choosePair(pair, side, lang));
+    if (patch) controller().updateSettings(patch);
+  };
 
   return (
     <div className="stack">
@@ -485,16 +565,18 @@ function LanguagesTab() {
         <SelectField
           label="I speak"
           value={mine}
-          options={options.filter((option) => option.value !== theirs)}
-          onChange={(value) => setPair(value as LangCode, theirs)}
+          options={options}
+          onChange={(value) => choose('mine', value as LangCode)}
         />
         <SelectField
           label="They speak"
           value={theirs}
-          options={options.filter((option) => option.value !== mine)}
-          onChange={(value) => setPair(mine, value as LangCode)}
+          options={options}
+          onChange={(value) => choose('theirs', value as LangCode)}
         />
       </div>
+
+      <Engines />
 
       {captionChoices.length > 0 ? (
         <fieldset className="segmented">

@@ -5,6 +5,7 @@ import {
   UTTERANCE_SAMPLE_RATE,
   type AudioUtteranceHeader,
   type ClientMessage,
+  type LiveAudioHeader,
 } from '../../shared/protocol';
 import { CHANNEL_IDS, sanitizeSessionSettings } from '../../shared/settings';
 
@@ -33,7 +34,10 @@ const clientMessageSchema = z.discriminatedUnion('type', [
       .max(LIMITS.maxTextChars * 2),
   }),
   z.object({ type: z.literal('utterance.cancel'), id: utteranceId }),
+  z.object({ type: z.literal('utterance.commit'), id: utteranceId, channel }),
   z.object({ type: z.literal('speech.start'), channel }),
+  z.object({ type: z.literal('live.open'), channel }),
+  z.object({ type: z.literal('live.close'), channel }),
   z.object({ type: z.literal('ping'), t: z.number() }),
 ]);
 
@@ -51,7 +55,18 @@ const audioHeaderSchema = z.object({
     .number()
     .nonnegative()
     .transform((ms) => Math.min(ms, LIMITS.maxPlaybackLagMs)),
+  early: z.boolean().optional(),
 });
+
+const liveAudioHeaderSchema = z.object({
+  type: z.literal('live.audio'),
+  channel,
+  sampleRate: z.literal(UTTERANCE_SAMPLE_RATE),
+  speech: z.boolean(),
+});
+
+/** 16-bit mono: two bytes per sample. */
+const MAX_LIVE_FRAME_BYTES = (UTTERANCE_SAMPLE_RATE * 2 * LIMITS.maxLiveFrameMs) / 1000;
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -74,4 +89,28 @@ export function parseClientMessage(raw: string): ParseResult<ClientMessage> {
 export function parseAudioHeader(header: unknown): ParseResult<AudioUtteranceHeader> {
   const parsed = audioHeaderSchema.safeParse(header);
   return parsed.success ? { ok: true, value: parsed.data } : { ok: false, error: describe(parsed.error) };
+}
+
+/** Whether a binary frame is a piece of audio for the live engine, going by its header. */
+export function isLiveAudioFrame(header: unknown): boolean {
+  return (
+    typeof header === 'object' && header !== null && (header as { type?: unknown }).type === 'live.audio'
+  );
+}
+
+/**
+ * The header of a piece of audio for the live engine, checked together with the size of its
+ * payload: whole 16-bit samples, and no more than a frame may hold. (The browser sends about
+ * a tenth of a second at a time; a client that sends minutes in one frame is not ours.)
+ */
+export function parseLiveAudioHeader(header: unknown, payloadBytes: number): ParseResult<LiveAudioHeader> {
+  const parsed = liveAudioHeaderSchema.safeParse(header);
+  if (!parsed.success) return { ok: false, error: describe(parsed.error) };
+  if (payloadBytes % 2 !== 0) {
+    return { ok: false, error: 'live audio must be 16-bit PCM: an even number of bytes' };
+  }
+  if (payloadBytes > MAX_LIVE_FRAME_BYTES) {
+    return { ok: false, error: `a live audio frame holds at most ${LIMITS.maxLiveFrameMs} ms` };
+  }
+  return { ok: true, value: parsed.data };
 }

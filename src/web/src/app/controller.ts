@@ -13,6 +13,8 @@ import {
   LIMITS,
   UTTERANCE_SAMPLE_RATE,
   type AudioUtteranceHeader,
+  type LiveSpeechHeader,
+  type LiveState,
   type ServerMessage,
   type SpeechChunkHeader,
 } from '../../../shared/protocol';
@@ -20,7 +22,8 @@ import type { ChannelId } from '../../../shared/settings';
 import { cancelBrowserSpeech, primeBrowserVoices, speakWithBrowser } from '../audio/browserTts';
 import { CaptureChannel } from '../audio/capture';
 import { decodeToMono } from '../audio/decode';
-import { findDevice, listDevices } from '../audio/devices';
+import { findDevice, isVirtualDevice, listDevices } from '../audio/devices';
+import { LiveFeeder } from '../audio/liveFeeder';
 import { OutputBus } from '../audio/output';
 import { segmenterOptions, type Segment } from '../audio/segmenter';
 import {
@@ -36,6 +39,7 @@ import { ApiError, apiBytes, apiGet, apiSend, getAccessToken, pcmToBase64 } from
 import { ServerConnection } from '../net/connection';
 import {
   addEntry,
+  appendLiveCaption,
   clearTranscript,
   dismissNotice,
   mergeDeep,
@@ -78,6 +82,27 @@ const CHANNELS = ['outgoing', 'incoming'] as const;
 const ECHO_TAIL_MS = 600;
 
 const NOT_INTERPRETING = 'Not connected to the server, so speech is not being interpreted right now.';
+
+/**
+ * What of a channel's audio the live engine gets besides the speech itself: the lead-in holds
+ * the onset of the first word, and the model says the end of a sentence only once it has
+ * heard silence after it (measured: one to two seconds).
+ */
+const LIVE_LEAD_MS = 320;
+const LIVE_TAIL_MS = 2_500;
+/** Length of the pieces the audio is streamed in. */
+const LIVE_BATCH_MS = 100;
+/** Running words older than this belong to what was said before, not to what is said now. */
+const LIVE_LINE_STALE_MS = 4_000;
+/** Speech after this much quiet is a new stretch of speech, with a lag of its own. */
+const LIVE_STRETCH_QUIET_MS = 1_000;
+
+const LIVE_NEEDS_OWN_AUDIO_LEFT_OUT =
+  "Live needs a capture that leaves out Tarjuman's own voice. Share the browser tab of the call, " +
+  'or use a second virtual cable; until then each sentence is interpreted after it ends.';
+const LIVE_NOT_ON_SERVER = 'This server has no live engine, so each sentence is interpreted after it ends.';
+const LIVE_NOT_NOW =
+  'Live interpretation is not available right now, so each sentence is interpreted after it ends.';
 
 const TEST_PHRASES: Record<LangCode, string> = {
   de: 'Dies ist ein Test. Wenn Sie das hören, funktioniert die Übersetzung.',
@@ -127,6 +152,34 @@ class Controller implements AppController {
   private readonly connectionNotices = new Set<string>();
   /** The settings each running capture was opened with, to notice when they no longer match. */
   private readonly openedWith: Record<ChannelId, string | null> = { outgoing: null, incoming: null };
+  /** Decides, per channel, which of its audio is streamed to the live engine. */
+  private readonly feeders: Record<ChannelId, LiveFeeder>;
+  /**
+   * Channels the server has been asked to interpret live on this connection: their audio is
+   * streamed. Whether it does is the server's to say (see liveStates).
+   */
+  private readonly liveOpen: Record<ChannelId, boolean> = { outgoing: false, incoming: false };
+  /**
+   * The utterance of each channel that was sent ahead of its end and is neither confirmed nor
+   * withdrawn yet, by id.
+   */
+  private readonly ahead: Record<ChannelId, string | null> = { outgoing: null, incoming: null };
+  /** What the server last said its live engine is doing for each channel. */
+  private readonly liveStates: Record<ChannelId, { state: LiveState; detail: string | null }> = {
+    outgoing: { state: 'off', detail: null },
+    incoming: { state: 'off', detail: null },
+  };
+  /** Epoch ms of the live engine's latest words per channel. */
+  private readonly lastCaptionAt: Record<ChannelId, number> = { outgoing: 0, incoming: 0 };
+  /** Epoch ms since which nobody has spoken on a channel. */
+  private readonly quietSince: Record<ChannelId, number> = { outgoing: 0, incoming: 0 };
+  /**
+   * Epoch ms at which a stretch of speech began whose live voice has not been heard yet; the
+   * lag is measured from here. Null when there is nothing to measure.
+   */
+  private readonly lagFrom: Record<ChannelId, number | null> = { outgoing: null, incoming: null };
+  /** The virtual cable the user was last warned about as a microphone, so it is said once. */
+  private warnedMicrophone: string | null = null;
   /** The browser's own voice (the fallback) is talking on the default speakers. */
   private browserSpeaking = false;
   private pttHeld = false;
@@ -138,6 +191,7 @@ class Controller implements AppController {
       onState: (state) => this.onConnectionState(state),
       onMessage: (message) => this.onMessage(message),
       onSpeech: (header, audio) => this.onSpeech(header, audio),
+      onLiveSpeech: (header, pcm) => this.onLiveSpeech(header, pcm),
       getSettings: () => this.settings.session,
     });
 
@@ -153,11 +207,20 @@ class Controller implements AppController {
         onBlocked: (blocked) => this.onBusBlocked(id, blocked),
         onUtteranceStart: (utteranceId, atEpochMs) => {
           if (id === 'monitor') return;
-          patchEntry(utteranceId, (entry) =>
-            entry.latencyMs === null
+          patchEntry(utteranceId, (entry) => ({
+            spokenBy: 'sentence',
+            ...(entry.latencyMs === null
               ? { latencyMs: Math.max(0, Math.round(atEpochMs - entry.createdAt)) }
-              : {},
-          );
+              : {}),
+          }));
+        },
+        onStreamStart: (atEpochMs) => {
+          if (id === 'monitor') return;
+          const from = this.lagFrom[id];
+          if (from === null) return;
+          // The first voice of this stretch of speech: one number per stretch.
+          this.lagFrom[id] = null;
+          patchChannel(id, { liveLagMs: Math.max(0, Math.round(atEpochMs - from)) });
         },
       });
     this.buses = { outgoing: bus('outgoing'), incoming: bus('incoming'), monitor: bus('monitor') };
@@ -165,18 +228,44 @@ class Controller implements AppController {
     const capture = (channel: ChannelId) =>
       new CaptureChannel(
         {
-          onSegment: (segment, reportedAt) => this.sendUtterance(channel, segment, reportedAt),
+          onSegment: (segment, reportedAt) => {
+            // The speaker stopped before the pause that ended the utterance, not after it.
+            // (After a forced split nobody stopped.)
+            if (!segment.forcedSplit) this.quietSince[channel] = reportedAt - segment.trailingSilenceMs;
+            this.sendUtterance(channel, segment, reportedAt);
+          },
+          onAhead: (segment, reportedAt) => this.sendAhead(channel, segment, reportedAt),
+          onAheadWithdrawn: () => this.withdrawAhead(channel),
           onSpeaking: (speaking) => {
             patchChannel(channel, { speaking });
+            if (!speaking) {
+              this.quietSince[channel] = Date.now();
+              return;
+            }
             // The utterance follows in about a second; the server prepares for it meanwhile.
             // Without a connection the hint is simply not sent.
-            if (speaking) this.connection.sendJson({ type: 'speech.start', channel });
+            this.connection.sendJson({ type: 'speech.start', channel });
+            this.onSpeechStart(channel);
           },
           onLevel: (level) => patchChannel(channel, { level }),
+          onFrame: (samples, speaking, ignored) => {
+            if (this.liveOpen[channel]) this.feeders[channel].push(samples, speaking, ignored);
+          },
         },
         segmenterOptions(this.settings.vadSensitivity, this.settings.pauseMs),
       );
     this.captures = { outgoing: capture('outgoing'), incoming: capture('incoming') };
+
+    const feeder = (channel: ChannelId) =>
+      new LiveFeeder({
+        sampleRate: UTTERANCE_SAMPLE_RATE,
+        leadMs: LIVE_LEAD_MS,
+        tailMs: LIVE_TAIL_MS,
+        batchMs: LIVE_BATCH_MS,
+        // Sent whatever the server's live engine is doing: what to do with it is its decision.
+        send: (pcm, speech) => void this.connection.sendLiveAudio(channel, pcm, speech),
+      });
+    this.feeders = { outgoing: feeder('outgoing'), incoming: feeder('incoming') };
   }
 
   private get settings(): LocalSettings {
@@ -212,8 +301,16 @@ class Controller implements AppController {
 
   private onConnectionState(connection: ConnectionState): void {
     useAppStore.setState({ connection });
+    // What was sent ahead went to a session that is gone, or was never sent: the utterance
+    // it belongs to is sent whole when it ends.
+    this.ahead.outgoing = this.ahead.incoming = null;
     if (connection !== 'connected') {
       this.failOpenUtterances();
+      // The live sessions went with the connection; `session.ready` asks for them again.
+      for (const channel of CHANNELS) {
+        if (this.liveOpen[channel]) this.endLive(channel);
+        this.syncLive(channel);
+      }
       return;
     }
     // Notices stay until dismissed, and these would now claim the opposite of what is true.
@@ -225,6 +322,19 @@ class Controller implements AppController {
     switch (message.type) {
       case 'session.ready':
         useAppStore.setState({ server: message.info, providers: message.info.providers });
+        for (const channel of CHANNELS) this.syncLive(channel);
+        return;
+
+      case 'live.state':
+        this.liveStates[message.channel] = { state: message.state, detail: message.detail ?? null };
+        this.syncLive(message.channel);
+        return;
+
+      case 'live.caption':
+        // Words that arrive after the channel was closed belong to nothing on screen.
+        if (!this.liveOpen[message.channel]) return;
+        this.lastCaptionAt[message.channel] = Date.now();
+        appendLiveCaption(message.channel, message.kind, message.text);
         return;
 
       case 'providers.status':
@@ -253,6 +363,7 @@ class Controller implements AppController {
         patchEntry(message.id, {
           status: 'done',
           timings: message.timings,
+          ...(message.spokenBy === 'live' ? { spokenBy: 'live' as const } : {}),
           // Said plainly: on my own channel I would otherwise assume the other side heard it.
           ...(message.notSpoken === 'late'
             ? { error: 'Shown but not spoken: the voice had fallen too far behind.' }
@@ -357,6 +468,101 @@ class Controller implements AppController {
     }
   }
 
+  /** The next piece of the live engine's voice. */
+  private onLiveSpeech(header: LiveSpeechHeader, pcm: Int16Array): void {
+    const { channel } = header;
+    // The voice of this channel is switched off; its running words are still shown.
+    if (!this.settings.session.channels[channel].speak) return;
+    this.buses[channel].streamPcm(pcm, header.sampleRate);
+    if (channel === 'outgoing' && this.settings.outgoing.monitorGain > 0) {
+      this.buses.monitor.streamPcm(pcm, header.sampleRate);
+    }
+  }
+
+  // -------------------------------------------------------------------------------------
+  // The live engine
+  // -------------------------------------------------------------------------------------
+
+  /**
+   * Bring a channel's live interpretation in line with what is true now: ask the server for
+   * it when the channel has come to qualify, give it back when it no longer does, and say in
+   * the store what is going on. Called whenever something it depends on has changed.
+   *
+   * A channel qualifies when live was chosen for it, the server has a live engine, its capture
+   * runs, and that capture cannot contain what this page plays: the model would otherwise
+   * hear its own voice and translate it back, without end.
+   */
+  private syncLive(channel: ChannelId): void {
+    const server = useAppStore.getState().server;
+    const wanted = this.settings.session.channels[channel].engine === 'live';
+    const source = this.sources[channel];
+    const onServer = server?.live.available === true;
+    const qualifies = wanted && onServer && source !== null && source.excludesOwnAudio;
+
+    if (qualifies && !this.liveOpen[channel]) {
+      // Without a connection there is nobody to ask; `session.ready` leads back here.
+      if (this.connection.sendJson({ type: 'live.open', channel })) {
+        this.liveOpen[channel] = true;
+        this.liveStates[channel] = { state: 'connecting', detail: null };
+      }
+    } else if (!qualifies && this.liveOpen[channel]) {
+      this.connection.sendJson({ type: 'live.close', channel });
+      this.endLive(channel);
+    }
+
+    const open = this.liveOpen[channel];
+    const { state, detail } = this.liveStates[channel];
+    let note: string | null = null;
+    if (wanted && server && !onServer) note = server.live.detail ?? LIVE_NOT_ON_SERVER;
+    else if (wanted && source && !source.excludesOwnAudio) note = LIVE_NEEDS_OWN_AUDIO_LEFT_OUT;
+    else if (open && state === 'unavailable') note = detail ?? LIVE_NOT_NOW;
+    patchChannel(channel, { live: open ? state : 'off', liveNote: note });
+  }
+
+  /** A channel is no longer interpreted live: forget what belonged to its session. */
+  private endLive(channel: ChannelId): void {
+    this.liveOpen[channel] = false;
+    this.liveStates[channel] = { state: 'off', detail: null };
+    this.feeders[channel].reset();
+    this.lagFrom[channel] = null;
+    patchChannel(channel, { liveSource: '', liveTarget: '', liveLagMs: null });
+  }
+
+  /** Somebody has started to speak on a channel. */
+  private onSpeechStart(channel: ChannelId): void {
+    if (!this.liveOpen[channel]) return;
+    const now = Date.now();
+    if (now - this.lastCaptionAt[channel] > LIVE_LINE_STALE_MS) {
+      patchChannel(channel, { liveSource: '', liveTarget: '' });
+    }
+    if (now - this.quietSince[channel] >= LIVE_STRETCH_QUIET_MS) {
+      // While a voice is still talking on this channel (the end of what was said before), the
+      // next voice to start would not be the answer to this speech: nothing to measure.
+      this.lagFrom[channel] = this.busPlaying[channel] ? null : now;
+    }
+  }
+
+  /**
+   * Chrome's "default" microphone can turn out to be the virtual cable the translation is
+   * played into: then Tarjuman interprets its own voice and never hears the user. Nothing
+   * fails, so it has to be said.
+   */
+  private checkMicrophone(source: OpenedSource): void {
+    const label = source.stream.getAudioTracks()[0]?.label ?? '';
+    if (!isVirtualDevice(label)) {
+      this.warnedMicrophone = null;
+      patchChannel('outgoing', { captureWarning: null });
+      return;
+    }
+    const warning =
+      `The microphone is a virtual cable (${label}), so Tarjuman hears its own translation instead ` +
+      'of you. Choose your real microphone under You speak, Devices and voice.';
+    patchChannel('outgoing', { captureWarning: warning });
+    if (this.warnedMicrophone === label) return;
+    this.warnedMicrophone = label;
+    pushNotice('warning', warning);
+  }
+
   private settle(id: string): void {
     const channel = this.open.get(id);
     this.chunkCounts.delete(id);
@@ -435,30 +641,76 @@ class Controller implements AppController {
       providers: {},
       dropReason: null,
       error: null,
+      spokenBy: null,
       ...fields,
     };
   }
 
-  private sendUtterance(channel: ChannelId, segment: Segment, reportedAt: number): void {
-    if (!this.connection.connected) {
-      this.connectionNotices.add(pushNotice('warning', NOT_INTERPRETING));
-      return;
-    }
-    // The utterance is reported once the pause that ends it has passed; the speaker stopped
-    // that much earlier, and that is the moment the listener's wait is measured from.
-    const endedAt = reportedAt - segment.trailingSilenceMs;
-    const id = this.newId();
-    const header: AudioUtteranceHeader = {
+  /** The header of `segment`, whose speech ended `trailingSilenceMs` before it was reported. */
+  private audioHeader(
+    id: string,
+    channel: ChannelId,
+    segment: Segment,
+    reportedAt: number,
+  ): AudioUtteranceHeader {
+    return {
       type: 'utterance.audio',
       id,
       channel,
       sampleRate: UTTERANCE_SAMPLE_RATE,
       durationMs: segment.durationMs,
-      endedAt,
+      // The utterance is reported once a pause has passed; the speaker stopped that much
+      // earlier, and that is the moment the listener's wait is measured from.
+      endedAt: reportedAt - segment.trailingSilenceMs,
       forcedSplit: segment.forcedSplit,
       playbackLagMs: Math.min(LIMITS.maxPlaybackLagMs, this.buses[channel].queueMs),
     };
-    if (!this.connection.sendAudio(header, floatToPcm16(segment.samples))) return;
+  }
+
+  /**
+   * The utterance so far, at its first short pause: the server starts recognizing it while
+   * the pause that ends an utterance is still running. Nothing is shown for it yet; it may
+   * turn out to be half a sentence.
+   */
+  private sendAhead(channel: ChannelId, segment: Segment, reportedAt: number): void {
+    this.withdrawAhead(channel);
+    if (!this.connection.connected) return;
+    const id = this.newId();
+    const header = { ...this.audioHeader(id, channel, segment, reportedAt), early: true };
+    if (this.connection.sendAudio(header, floatToPcm16(segment.samples))) this.ahead[channel] = id;
+  }
+
+  /** The speaker went on: what was sent ahead is not the utterance. */
+  private withdrawAhead(channel: ChannelId): void {
+    const id = this.ahead[channel];
+    if (id === null) return;
+    this.ahead[channel] = null;
+    this.connection.sendJson({ type: 'utterance.cancel', id });
+  }
+
+  private sendUtterance(channel: ChannelId, segment: Segment, reportedAt: number): void {
+    if (!this.connection.connected) {
+      this.ahead[channel] = null;
+      this.connectionNotices.add(pushNotice('warning', NOT_INTERPRETING));
+      return;
+    }
+    const endedAt = reportedAt - segment.trailingSilenceMs;
+    const ahead = this.ahead[channel];
+    this.ahead[channel] = null;
+    let id: string;
+    if (
+      ahead !== null &&
+      segment.sentAhead &&
+      this.connection.sendJson({ type: 'utterance.commit', id: ahead, channel })
+    ) {
+      // The server has this very audio already, and has been working on it since.
+      id = ahead;
+    } else {
+      if (ahead !== null) this.connection.sendJson({ type: 'utterance.cancel', id: ahead });
+      id = this.newId();
+      const header = this.audioHeader(id, channel, segment, reportedAt);
+      if (!this.connection.sendAudio(header, floatToPcm16(segment.samples))) return;
+    }
     this.open.set(id, channel);
     addEntry(this.newEntry(id, channel, { createdAt: endedAt, audioMs: segment.durationMs }));
     this.syncPending(channel);
@@ -592,8 +844,10 @@ class Controller implements AppController {
     }
 
     patchChannel(channel, { capture: 'capturing', captureError: null, sourceLabel: source.label });
+    if (channel === 'outgoing') this.checkMicrophone(source);
     this.applyPassthrough();
     this.updateGates();
+    this.syncLive(channel);
     // Device names become visible once any audio permission has been granted, and only then
     // does the browser accept a saved output device: the buses were built while its
     // permission prompt was still open and had to start on the default device.
@@ -619,6 +873,7 @@ class Controller implements AppController {
       sourceLabel: null,
       speaking: false,
       level: 0,
+      captureWarning: null,
     });
     pushNotice('error', message);
   }
@@ -638,9 +893,11 @@ class Controller implements AppController {
       level: 0,
       pttHeld: false,
       replaysOriginal: false,
+      captureWarning: null,
     });
     this.applyPassthrough();
     this.updateGates();
+    this.syncLive(channel);
   }
 
   /** Reopen a running capture after its device or processing settings changed. */
@@ -749,6 +1006,7 @@ class Controller implements AppController {
       this.skipped.add(id);
       this.connection.sendJson({ type: 'utterance.cancel', id });
     }
+    // The bus drops the live voice it has scheduled along with the sentences.
     this.buses[channel].flush();
     if (channel === 'outgoing') this.buses.monitor.flush();
     cancelBrowserSpeech();
@@ -802,6 +1060,9 @@ class Controller implements AppController {
 
     this.applyPassthrough();
     this.updateGates();
+    // After the session update above: the server takes `live.open` only for a channel whose
+    // settings ask for the live engine.
+    for (const channel of CHANNELS) this.syncLive(channel);
   }
 
   /**
@@ -954,6 +1215,8 @@ class Controller implements AppController {
     const response = await apiSend<KeysResponse>('PUT', API.keys, { keys });
     useAppStore.setState({ server: response.info, providers: response.info.providers });
     this.hintedAboutKeys = false;
+    // A key can be what the live engine was missing.
+    for (const channel of CHANNELS) this.syncLive(channel);
     return response;
   }
 

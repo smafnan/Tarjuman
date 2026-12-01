@@ -252,6 +252,29 @@ describe('Gemini', () => {
     expect(Buffer.from(inline.data, 'base64').subarray(0, 4).toString()).toBe('RIFF');
   });
 
+  it('audio provider hands on a second opinion and falls back on it for a transcript in Latin letters', async () => {
+    const roman = 'Hum agle hafte naya version jari karenge, kyun ke test theek hain.';
+    const { fetch, calls } = fakeFetch(() =>
+      geminiAnswer({ skip: false, transcript: roman, en: ENGLISH, de: GERMAN }),
+    );
+    const provider = new GeminiAudioSttProvider({ getKey: () => 'k', models: ['m'], fetchImpl: fetch });
+
+    const result = await provider.transcribe({
+      pcm: tonePcm(1),
+      sampleRate: 16_000,
+      language: 'ur',
+      hints: [],
+      translate: translationJob(),
+      secondOpinion: URDU,
+      signal: new AbortController().signal,
+    });
+
+    // The model understood the audio (its translation is kept) and only wrote it down wrongly.
+    expect(result).toEqual({ text: URDU, translations: { de: GERMAN, en: ENGLISH } });
+    const body = bodyOf(must(calls[0])) as { contents: { parts: { text?: string }[] }[] };
+    expect(body.contents[0]?.parts[1]?.text).toContain(`<second-opinion>${URDU}</second-opinion>`);
+  });
+
   it('audio provider returns only the transcript without a translation job, and nothing for silence', async () => {
     const speech = fakeFetch(() => geminiAnswer({ skip: false, transcript: URDU, en: ENGLISH }));
     const provider = new GeminiAudioSttProvider({

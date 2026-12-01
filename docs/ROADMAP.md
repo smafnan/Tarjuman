@@ -1,37 +1,53 @@
 # Roadmap
 
-What the proof of concept does today is described in the README. This is what comes next,
-in the order that makes it more useful per unit of effort.
+What the app does today is described in the README. This is what is not done, in the order
+that makes it more useful per unit of effort. The live engine, sending utterances ahead, the
+second opinion for Urdu and all six language directions are built and measured on recorded
+speech; they are not listed here.
 
 ## 1. Confirm on real calls
 
+The measurements are read-aloud recordings, six per direction. What they cannot show is below.
+
 - Run `npm run doctor` with real keys and fix whatever the providers have changed since.
-- A bake-off on your own voices: 20 Urdu sentences (several with English terms) and 20
-  German ones through each recognizer, to confirm the default order.
+- One full call per calling app and operating system in use, following
+  [CALL-APPS.md](CALL-APPS.md) and [TEAMS-SETUP.md](TEAMS-SETUP.md). Nobody has yet tried a
+  real call in each app.
+- Run `npm run bench` on your own voices (20 Urdu sentences, several with English terms, and
+  20 German ones) to confirm the default recognizer order for you.
+- Watch the live engine over a working day. Its concurrency limit on the free tier is not
+  published, and reports from August and September 2026 describe stalls. The stall rules and
+  the fall back to the sentence engine are tested with a fake model and for 11 minutes on the
+  real service, not for hours.
 - Tune "Pause that ends a sentence" and the detection sensitivity for your rooms and headsets.
-- One full Teams meeting per operating system in use, following `docs/TEAMS-SETUP.md`.
 
-## 2. Streaming engine: Google Live Translate
+## 2. Sooner and more exact
 
-Google's `gemini-3.5-live-translate-preview` translates speech to speech while the speaker
-is still talking, covers Urdu and German, and runs on a free AI Studio key (a handful of
-concurrent sessions; two are needed). It would cut the delay from "after the sentence" to
-"during the sentence" and removes the weakest link, Urdu recognition.
+What the measurements point to:
 
-Planned as a second engine next to the sentence-by-sentence pipeline, selectable per call,
-with automatic fallback:
+- **Urdu to German and Urdu to English are the slowest sentence directions** (2.8 s and 2.4 s
+  from the end of the utterance to the first voice, against 1.6 to 1.8 s for the others) and
+  the least exact in recognition (17.2 % and 16.7 % word errors). Urdu recognition is the
+  weak link; try other models for it as they appear on the free tier.
+- **Urdu voice synthesis is slow on long sentences.** The keyless voice sends nothing for 0.9
+  to 5 s for new Urdu text. A voice that streams, or a faster one, would help more than any
+  other single change. Google's speech models answer in 0.5 s but the free tier allows 3
+  requests a minute.
+- **Eager (speculative) recognition**: start recognizing while the speaker is still talking
+  and correct it, instead of only after the first short pause.
+- **Streamed translation into the voice**: speak the first clause of a translation before the
+  rest is translated.
+- **Close the gap of the live engine**: it is 2.5 to 3 s behind because the model holds the
+  last clause back until it hears 1 to 2 s of silence. Its translation scored 35 to 59 chrF++
+  against 42 to 66 for the sentence engine before the speed-up; if Google's model improves,
+  re-run the benchmark and reconsider the defaults.
+- A glossary and form of address for live mode, if the model learns to apply them. Today
+  they apply to the sentence engine and the captions only.
 
-- the browser streams speech-gated 16 kHz audio instead of whole utterances;
-- the server holds one Live session per direction and relays 24 kHz audio and transcripts;
-- English captions come from the existing translation chain, run on the transcripts;
-- session renewal on the service's "go away" notice.
+## 3. Quality of life
 
-Open points to measure first: the free quota, translation quality for Urdu ⇄ German, and
-that it accepts no glossary or instructions.
-
-## 3. Quality
-
-- Interim captions while a sentence is still being spoken.
+- Interim captions while a sentence is still being spoken (live mode already shows the
+  model's running words).
 - A glossary that learns: one click on a wrong term in the transcript adds a correction.
 - Speaker names in the transcript when several people share one side.
 - Roman Urdu captions as an option.
@@ -41,8 +57,9 @@ that it accepts no glossary or instructions.
 ## 4. Easier setup
 
 - A desktop package (Electron or Tauri) that ships its own virtual audio device handling
-  and captures the Teams application's audio directly, so there is no cable to install and
+  and captures the call application's audio directly, so there is no cable to install and
   no sharing dialog.
+- A browser extension that acts as a virtual microphone, so the cable is not needed.
 - Captions inside Teams itself: Teams accepts caption lines from external captioners
   (CART) through a per-meeting URL, so everyone in the meeting could switch on Tarjuman's
   captions in the normal Teams caption view.
@@ -51,15 +68,17 @@ that it accepts no glossary or instructions.
 
 ## 5. Production
 
-- Paid tiers for the providers already integrated (see `docs/PROVIDERS.md`): Azure AI
-  Speech in an EU region for voices, Gemini with billing for recognition and translation.
+- Paid tiers for the providers already integrated (see [PROVIDERS.md](PROVIDERS.md)): Azure AI
+  Speech in an EU region for voices, Gemini with billing for recognition, translation and the
+  live engine. Free-tier data terms let Google use what is sent to it.
 - Hosted deployment behind single sign-on, with per-user settings and usage reporting.
 - A data-protection review: processing agreements with the providers, a retention policy
   (today nothing is stored), consent wording for participants.
 - An interpreter that joins the meeting as a participant, so nobody runs anything locally.
   Microsoft's route for that (a real-time media bot) requires a C#/.NET service on Windows
   in Azure and tenant-admin consent; Azure Communication Services is the alternative.
-- More language pairs: adding one is a registry entry, voices and a few phrases.
+- More language pairs: adding one is a registry entry, voices and a few phrases (see
+  [AGENTS.md](../AGENTS.md)).
 
 ## Not planned
 

@@ -42,6 +42,18 @@ const csvList = z
           .filter(Boolean),
   );
 
+const onOff = z
+  .string()
+  .optional()
+  .transform((value, context) => {
+    if (value === undefined) return undefined;
+    const word = value.trim().toLowerCase();
+    if (['on', '1', 'true', 'yes'].includes(word)) return true;
+    if (['off', '0', 'false', 'no'].includes(word)) return false;
+    context.addIssue({ code: 'custom', message: 'must be "on" or "off"' });
+    return z.NEVER;
+  });
+
 const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(8787),
   HOST: z.string().min(1).default('127.0.0.1'),
@@ -60,6 +72,10 @@ const envSchema = z.object({
   STT_PROVIDERS: csvList,
   MT_PROVIDERS: csvList,
   TTS_PROVIDERS: csvList,
+  /** `off`: no session with a live model is ever opened; every channel is interpreted sentence by sentence. */
+  LIVE_ENGINE: onOff,
+  /** Model id of the live engine, when the default has been retired or a newer one is to be tried. */
+  LIVE_MODEL: z.string().optional(),
   /** Directory of the built web app. */
   WEB_DIR: z.string().optional(),
   /**
@@ -92,6 +108,11 @@ export interface AppConfig {
   keysWritable: boolean;
   mock: boolean;
   providerOrder: { stt?: string[]; mt?: string[]; tts?: string[] };
+  /**
+   * The live engine. `enabled: false` is a guarantee like an exclusive provider list: no audio
+   * is streamed to a live model, whatever the browser asks for.
+   */
+  live: { enabled: boolean; model: string | undefined };
   webDir: string;
   /** Origin of the reverse proxy in front of the server, when there is one. */
   publicOrigin: string | undefined;
@@ -148,6 +169,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, baseDir: string
     keysWritable: e.KEYS_WRITABLE ?? (local && !e.ACCESS_TOKEN),
     mock: e.TARJUMAN_MOCK ?? false,
     providerOrder: { stt: e.STT_PROVIDERS, mt: e.MT_PROVIDERS, tts: e.TTS_PROVIDERS },
+    live: { enabled: e.LIVE_ENGINE ?? true, model: e.LIVE_MODEL?.trim() || undefined },
     webDir: path.resolve(baseDir, e.WEB_DIR ?? 'dist/web'),
     publicOrigin: e.PUBLIC_ORIGIN,
   };

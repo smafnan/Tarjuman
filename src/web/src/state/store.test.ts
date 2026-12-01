@@ -2,13 +2,16 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   addEntry,
+  appendLiveCaption,
   clearTranscript,
   MAX_TRANSCRIPT_ENTRIES,
+  patchChannel,
   patchEntry,
+  tailAtWord,
   transcriptForExport,
   useAppStore,
 } from './store';
-import type { TranscriptEntry } from './types';
+import { MAX_LIVE_CAPTION_CHARS, type TranscriptEntry } from './types';
 
 function entry(index: number, fields: Partial<TranscriptEntry> = {}): TranscriptEntry {
   return {
@@ -27,6 +30,7 @@ function entry(index: number, fields: Partial<TranscriptEntry> = {}): Transcript
     providers: {},
     dropReason: null,
     error: null,
+    spokenBy: null,
     ...fields,
   };
 }
@@ -93,5 +97,81 @@ describe('transcript', () => {
     expect(useAppStore.getState()).toMatchObject({ interpreted: 0, lastDelayMs: null });
     addEntry(entry(1_000));
     expect(transcriptForExport().map((e) => e.id)).toEqual(['u1000']);
+  });
+
+  it('counts a sentence the live engine spoke once it is done, and leaves the last delay alone', () => {
+    addEntry(entry(0, { latencyMs: 1_400 }));
+    // Its voice was heard while it was said: there is no delay from its end to its voice.
+    addEntry(entry(1, { status: 'translating', latencyMs: null }));
+    patchEntry('u1', { status: 'done', spokenBy: 'live' });
+    expect(useAppStore.getState()).toMatchObject({ interpreted: 2, lastDelayMs: 1_400 });
+    expect(onScreen()[1]).toMatchObject({ spokenBy: 'live', latencyMs: null });
+  });
+});
+
+describe('tailAtWord', () => {
+  it('returns a text that fits as it is', () => {
+    expect(tailAtWord('Guten Tag', 20)).toBe('Guten Tag');
+    expect(tailAtWord('', 20)).toBe('');
+  });
+
+  it('keeps the end and starts it at a word', () => {
+    //                 0         1         2
+    //                 0123456789012345678901234
+    const text = 'eins zwei drei vier fünf';
+    // The last 12 characters are "rei vier fünf": the halved word goes.
+    expect(tailAtWord(text, 12)).toBe('vier fünf');
+    // A cut that falls between two words halves nothing.
+    expect(tailAtWord(text, 9)).toBe('vier fünf');
+    expect(tailAtWord(text, 10)).toBe('vier fünf');
+    expect(tailAtWord(text, 14)).toBe('drei vier fünf');
+  });
+
+  it('never returns more than it may, and never nothing', () => {
+    const text = 'ایک دو تین چار پانچ چھ سات آٹھ نو دس';
+    for (let max = 1; max <= text.length; max++) {
+      const tail = tailAtWord(text, max);
+      expect(tail.length).toBeGreaterThan(0);
+      expect(tail.length).toBeLessThanOrEqual(max);
+      expect(text.endsWith(tail)).toBe(true);
+    }
+  });
+
+  it('halves a word that is longer than the line rather than dropping it', () => {
+    expect(tailAtWord('Donaudampfschifffahrtsgesellschaft', 10)).toBe('sellschaft');
+    expect(tailAtWord('ein Donaudampfschifffahrtsgesellschaft', 10)).toBe('sellschaft');
+  });
+});
+
+describe("the live engine's running words", () => {
+  const lines = () => {
+    const { liveSource, liveTarget } = useAppStore.getState().channels.incoming;
+    return { liveSource, liveTarget };
+  };
+
+  beforeEach(() => {
+    patchChannel('incoming', { liveSource: '', liveTarget: '' });
+    patchChannel('outgoing', { liveSource: '', liveTarget: '' });
+  });
+
+  it('continues each line with the words that arrive for it', () => {
+    appendLiveCaption('incoming', 'source', ' Guten');
+    appendLiveCaption('incoming', 'source', ' Tag,');
+    appendLiveCaption('incoming', 'target', 'السلام');
+    appendLiveCaption('incoming', 'source', ' wie geht es Ihnen?');
+    appendLiveCaption('incoming', 'target', ' علیکم');
+    appendLiveCaption('incoming', 'target', '');
+    expect(lines()).toEqual({ liveSource: 'Guten Tag, wie geht es Ihnen?', liveTarget: 'السلام علیکم' });
+    // The other channel has lines of its own.
+    expect(useAppStore.getState().channels.outgoing.liveSource).toBe('');
+  });
+
+  it('keeps the end of a long turn, from a whole word on', () => {
+    for (let i = 1; i <= 80; i++) appendLiveCaption('incoming', 'target', ` Wort${i}`);
+    const { liveTarget } = lines();
+    expect(liveTarget.length).toBeLessThanOrEqual(MAX_LIVE_CAPTION_CHARS);
+    expect(liveTarget.length).toBeGreaterThan(MAX_LIVE_CAPTION_CHARS - 10);
+    expect(liveTarget.endsWith('Wort79 Wort80')).toBe(true);
+    expect(liveTarget).toMatch(/^Wort\d+ /);
   });
 });

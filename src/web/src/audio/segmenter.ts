@@ -10,7 +10,12 @@ import type { VadSensitivity } from '../state/types';
  * - once someone has been talking for `softMaxMs` without such a pause, a much shorter
  *   pause (`softPauseMs`, a breath) is enough;
  * - at `hardMaxMs` the speech is cut anyway, at the quietest moment of the last couple
- *   of seconds, so a monologue is interpreted in pieces rather than after it ends.
+ *   of seconds, so a monologue is interpreted in pieces rather than after it ends;
+ * - after `aheadMs` of silence, well before the pause that ends the utterance has passed,
+ *   the utterance so far is offered ahead: the server can start recognizing it while the
+ *   segmenter still waits to see whether the speaker goes on. If they do, the offer is
+ *   withdrawn; if they do not, the utterance that ends is, sample for sample, the one that
+ *   was offered, and only has to be confirmed.
  *
  * Pure logic, no browser APIs: it is unit-tested with synthetic probability sequences.
  */
@@ -39,6 +44,8 @@ export interface SegmenterOptions {
   splitSearchMs: number;
   /** Trailing silence kept at the end of an utterance. */
   tailPadMs: number;
+  /** Silence after which the utterance so far is offered ahead of its end; 0 = never. */
+  aheadMs: number;
 }
 
 export interface Segment {
@@ -53,13 +60,33 @@ export interface Segment {
    * audio that already belongs to the next segment).
    */
   trailingSilenceMs: number;
+  /** True when this is exactly what `onAhead` offered last: it only has to be confirmed. */
+  sentAhead: boolean;
 }
 
 export interface SegmenterCallbacks {
   onSpeechStart(): void;
   onSpeechEnd(): void;
   onSegment(segment: Segment): void;
+  /** The utterance so far, at its first short pause. It may still go on. */
+  onAhead?(segment: Segment): void;
+  /** What `onAhead` offered is not the utterance after all: the speaker went on. */
+  onAheadWithdrawn?(): void;
 }
+
+/**
+ * The head start an offer must buy to be worth a request that is lost whenever the speaker
+ * goes on. After nine seconds of talking a breath ends the utterance, and offering it a
+ * frame earlier would gain nothing.
+ */
+const MIN_HEAD_START_MS = 150;
+
+/**
+ * Offer the utterance after this much silence: eight frames of the speech detector. Pauses
+ * inside a sentence are mostly shorter; the pause that ends an utterance is 650 ms by default,
+ * which leaves the recognizer about 400 ms before anybody waits for it.
+ */
+const AHEAD_MS = 256;
 
 const THRESHOLDS: Record<VadSensitivity, { startThreshold: number; endThreshold: number }> = {
   // "low" needs clear, close speech (noisy rooms); "high" also picks up quiet or distant voices.
@@ -81,6 +108,7 @@ export function segmenterOptions(sensitivity: VadSensitivity, pauseMs: number): 
     hardMaxMs: 15_000,
     splitSearchMs: 2_500,
     tailPadMs: 160,
+    aheadMs: AHEAD_MS,
   };
 }
 
@@ -117,6 +145,8 @@ export class Segmenter {
   private silenceMs = 0;
   /** The running utterance is the rest of speech that was cut at `hardMaxMs`. */
   private continuesSplit = false;
+  /** How many frames of the running utterance were offered ahead; null when none are on offer. */
+  private aheadFrames: number | null = null;
 
   constructor(options: SegmenterOptions, callbacks: SegmenterCallbacks) {
     this.options = options;
@@ -167,6 +197,7 @@ export class Segmenter {
     if (probability >= o.endThreshold) {
       this.speechMs += ms;
       this.silenceMs = 0;
+      this.withdrawAhead();
     } else {
       this.silenceMs += ms;
     }
@@ -176,7 +207,59 @@ export class Segmenter {
       this.finish(false);
     } else if (this.utteranceMs >= o.hardMaxMs) {
       this.split();
+    } else if (
+      o.aheadMs > 0 &&
+      this.aheadFrames === null &&
+      this.silenceMs >= o.aheadMs &&
+      pauseNeeded - o.aheadMs >= MIN_HEAD_START_MS
+    ) {
+      this.offerAhead();
     }
+  }
+
+  /** Offer the running utterance as it would end if nothing more were said. */
+  private offerAhead(): void {
+    if (!this.hasEnoughSpeech(this.speechMs, this.continuesSplit)) return;
+    const end = this.keptEnd();
+    this.aheadFrames = end;
+    const samples = concat(this.frames.slice(0, end));
+    this.callbacks.onAhead?.({
+      samples,
+      durationMs: Math.round((samples.length / this.options.sampleRate) * 1000),
+      forcedSplit: false,
+      trailingSilenceMs: Math.round(this.silenceMs),
+      sentAhead: true,
+    });
+  }
+
+  private withdrawAhead(): void {
+    if (this.aheadFrames === null) return;
+    this.aheadFrames = null;
+    this.callbacks.onAheadWithdrawn?.();
+  }
+
+  private hasEnoughSpeech(speechMs: number, continuesSplit: boolean): boolean {
+    return continuesSplit ? speechMs > 0 : speechMs >= this.options.minSpeechMs;
+  }
+
+  /**
+   * How many frames of the running utterance are kept when it ends now: all but the closing
+   * silence beyond a short tail. The same count while the silence only grows, which is what
+   * makes an utterance offered ahead identical to the one that ends.
+   */
+  private keptEnd(): number {
+    const frames = this.frames;
+    let excessMs = this.silenceMs - this.options.tailPadMs;
+    let end = frames.length;
+    while (excessMs > 0 && end > 1) {
+      const last = frames[end - 1];
+      if (!last) break;
+      const ms = this.frameMs(last.samples);
+      if (ms > excessMs) break;
+      excessMs -= ms;
+      end -= 1;
+    }
+    return end;
   }
 
   /** End the running utterance now (push-to-talk released, capture stopping). */
@@ -187,6 +270,7 @@ export class Segmenter {
   /** Throw away the running utterance and the pre-roll. */
   reset(): void {
     const wasActive = this.active;
+    this.withdrawAhead();
     this.clear();
     this.preRoll = [];
     this.preRollMs = 0;
@@ -203,6 +287,7 @@ export class Segmenter {
   private clear(): void {
     this.active = false;
     this.continuesSplit = false;
+    this.aheadFrames = null;
     this.frames = [];
     this.utteranceMs = 0;
     this.speechMs = 0;
@@ -215,31 +300,26 @@ export class Segmenter {
     forcedSplit: boolean,
     trailingSilenceMs: number,
     continuesSplit: boolean,
+    sentAhead: boolean,
   ): void {
-    const enough = continuesSplit ? speechMs > 0 : speechMs >= this.options.minSpeechMs;
-    if (!enough) return;
+    if (!this.hasEnoughSpeech(speechMs, continuesSplit)) return;
     const samples = concat(frames);
     this.callbacks.onSegment({
       samples,
       durationMs: Math.round((samples.length / this.options.sampleRate) * 1000),
       forcedSplit,
       trailingSilenceMs: Math.round(trailingSilenceMs),
+      sentAhead,
     });
   }
 
   private finish(forcedSplit: boolean): void {
     // Keep only a short tail of the closing silence.
     const frames = this.frames;
-    let excessMs = this.silenceMs - this.options.tailPadMs;
-    let end = frames.length;
-    while (excessMs > 0 && end > 1) {
-      const last = frames[end - 1];
-      if (!last) break;
-      const ms = this.frameMs(last.samples);
-      if (ms > excessMs) break;
-      excessMs -= ms;
-      end -= 1;
-    }
+    const end = this.keptEnd();
+    const sentAhead = this.aheadFrames === end;
+    // Offered, but ending differently (cut short by a flush before its tail was complete).
+    if (!sentAhead) this.withdrawAhead();
     const speechMs = this.speechMs;
     const silenceMs = this.silenceMs;
     const continuesSplit = this.continuesSplit;
@@ -251,13 +331,15 @@ export class Segmenter {
     this.preRollMs = this.preRoll.reduce((sum, f) => sum + this.frameMs(f.samples), 0);
     this.trimPreRoll();
     this.callbacks.onSpeechEnd();
-    this.emit(kept, speechMs, forcedSplit, silenceMs, continuesSplit);
+    this.emit(kept, speechMs, forcedSplit, silenceMs, continuesSplit, sentAhead);
   }
 
   /** The speaker has not paused for `hardMaxMs`: cut at the quietest recent frame and keep going. */
   private split(): void {
     const o = this.options;
     const frames = this.frames;
+    // The cut falls wherever it is quietest, not where the offer ended.
+    this.withdrawAhead();
 
     // Search the last `splitSearchMs`, newest first, for the least speech-like frame.
     let searchedMs = 0;
@@ -296,6 +378,6 @@ export class Segmenter {
     this.silenceMs = silenceAtEndOf(tail);
     this.continuesSplit = true;
 
-    this.emit(head, speechOf(head), true, silenceAtEndOf(head) + this.utteranceMs, wasContinuation);
+    this.emit(head, speechOf(head), true, silenceAtEndOf(head) + this.utteranceMs, wasContinuation, false);
   }
 }

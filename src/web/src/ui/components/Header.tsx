@@ -1,8 +1,6 @@
 import { ArrowLeftRight, BookOpen, Settings } from 'lucide-react';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { useShallow } from 'zustand/react/shallow';
 
-import { LANGUAGES } from '../../../../shared/languages';
 import type { ProviderKind } from '../../../../shared/protocol';
 import { useAppStore } from '../../state/store';
 import type { ConnectionState } from '../../state/types';
@@ -19,6 +17,7 @@ import {
   type ChainSummary,
 } from '../lib/providers';
 import { BrandMark } from './BrandMark';
+import { LanguageMenu } from './LanguageMenu';
 
 const CONNECTION: Record<ConnectionState, { label: string; dot: string }> = {
   connected: { label: 'Connected', dot: 'dot--ok' },
@@ -150,13 +149,6 @@ interface HeaderProps {
 
 export function Header({ onOpenGuide, onOpenSettings }: HeaderProps) {
   const connection = useAppStore((state) => state.connection);
-  const pair = useAppStore(
-    useShallow((state) => ({
-      mine: state.settings.session.channels.outgoing.sourceLang,
-      theirs: state.settings.session.channels.outgoing.targetLang,
-    })),
-  );
-
   return (
     <header className="topbar">
       <h1 className="brand">
@@ -164,10 +156,8 @@ export function Header({ onOpenGuide, onOpenSettings }: HeaderProps) {
         <span className="brand__name">Tarjuman</span>
       </h1>
 
-      <div className="pair">
-        <span>
-          {LANGUAGES[pair.mine].name} ⇄ {LANGUAGES[pair.theirs].name}
-        </span>
+      <div className="pair" role="group" aria-label="Languages of the call">
+        <LanguageMenu side="mine" />
         <button
           type="button"
           className="icon-button"
@@ -177,6 +167,7 @@ export function Header({ onOpenGuide, onOpenSettings }: HeaderProps) {
         >
           <ArrowLeftRight size={15} aria-hidden="true" />
         </button>
+        <LanguageMenu side="theirs" />
       </div>
 
       <span className="topbar__spacer" />

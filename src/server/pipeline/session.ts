@@ -2,24 +2,41 @@ import type { LangCode } from '../../shared/languages';
 import {
   encodeBinaryFrame,
   LIMITS,
+  pcm16ToBytes,
   UTTERANCE_SAMPLE_RATE,
   type AudioUtteranceHeader,
   type DropReason,
   type ErrorCode,
+  type LiveState,
   type PipelineStage,
   type ServerMessage,
   type UtteranceTimings,
 } from '../../shared/protocol';
 import {
+  CHANNEL_IDS,
   DEFAULT_SESSION_SETTINGS,
   translationTargets,
   type ChannelId,
   type ChannelSettings,
   type SessionSettings,
 } from '../../shared/settings';
-import { AbortedError, ChainExhaustedError, NoProviderError, type FallbackChain } from '../providers/chain';
-import type { MtProvider, SttProvider, TranslationJob, TtsProvider } from '../providers/types';
+import {
+  AbortedError,
+  ChainExhaustedError,
+  NoProviderError,
+  type FallbackChain,
+  type RunResult,
+} from '../providers/chain';
+import type {
+  LiveProvider,
+  MtProvider,
+  SttProvider,
+  SttResult,
+  TranslationJob,
+  TtsProvider,
+} from '../providers/types';
 import { judgeTranscript } from './hallucination';
+import { LiveChannel, type LiveTimers } from './liveChannel';
 import { ConversationMemory } from './memory';
 import { effectiveSpeechRate, normalizeTranscript, pcmRms, splitForSpeech } from './text';
 
@@ -32,11 +49,18 @@ import { effectiveSpeechRate, normalizeTranscript, pcmRms, splitForSpeech } from
  *   utterance N    [ STT ]──▶[ translate ]──▶[ synthesize + send ]
  *   utterance N+1     [ STT ]─────▶[ translate ]────▶[ synthesize + send ]
  *
- * - Speech recognition starts the moment audio arrives, for every utterance in parallel.
+ * - Speech recognition starts the moment audio arrives, for every utterance in parallel;
+ *   when the browser sends an utterance ahead, at the first short pause, it starts then, and
+ *   nothing is shown or said until the browser confirms that the utterance ended there.
  * - Translation runs strictly in arrival order (the "text lane"), because each
  *   utterance is context for the next one.
  * - Speech is synthesized and sent strictly in order on a second lane, so translating
  *   utterance N+1 never waits for the audio of utterance N.
+ *
+ * Next to it, a channel whose engine is `live` streams its audio to a live model that speaks
+ * while the speaker is still talking (`LiveChannel`). The pipeline above runs all the same:
+ * it writes the captions, and when its turn to speak comes it asks whether the live voice
+ * already said the sentence. If so it stays quiet; if not, it speaks as it always did.
  */
 
 export interface SessionLogger {
@@ -72,6 +96,36 @@ export interface PipelineChains {
    * writes more the longer the utterance is, so it is given correspondingly longer.
    */
   sttHedgeMs?: (provider: SttProvider, audioMs: number) => number;
+  /** Which recognizers do what besides being tried in order. Absent: none of it happens. */
+  recognizers?: RecognizerRoles;
+  /** The live engine's model. Absent when this server never interprets live. */
+  live?: LiveProvider;
+  /**
+   * What the user is told when a channel asks for live and cannot have it: why there is no
+   * live model, or which key the one there is needs.
+   */
+  liveNote?: string;
+}
+
+/**
+ * The parts recognizers play apart from their place in the chain.
+ *
+ * Starting ahead: the browser sends an utterance at the first short pause, about 400 ms before
+ * the pause that ends it has passed. A recognizer that starts then has its answer about as soon
+ * as the utterance is known to be over. When the speaker goes on instead, the request is
+ * lost, so only recognizers with a quota that can afford that may run ahead.
+ *
+ * Second opinion: see `SttRequest.secondOpinion`.
+ */
+export interface RecognizerRoles {
+  /** May this recognizer run before an utterance is known to be over? */
+  ahead(provider: SttProvider): boolean;
+  /** Among those, which to ask for a second opinion first; lower is tried first (the quickest). */
+  opinionRank(provider: SttProvider): number;
+  /** Is the recognizer tried first for `lang` given what a recognizer from `ahead` wrote? */
+  wantsSecondOpinion(lang: LangCode): boolean;
+  /** Can this recognizer use a second opinion? */
+  takesSecondOpinion(provider: SttProvider): boolean;
 }
 
 export interface SessionOptions {
@@ -81,6 +135,8 @@ export interface SessionOptions {
   /** Include transcripts and translations in debug logs. Off unless explicitly enabled. */
   logTranscripts?: boolean;
   now?: () => number;
+  /** Timers of the live channels (tests replace them). */
+  liveTimers?: LiveTimers;
 }
 
 /**
@@ -102,11 +158,62 @@ const LAG_REPORT_MAX_AGE_MS = 20_000;
 /** Audio quieter than this (RMS, full scale = 1) cannot contain usable speech. */
 const SILENCE_RMS = 0.0015;
 
-/** Start a second provider in parallel when the first has not answered after this long. */
-const STT_HEDGE_MS = 2_500;
-const MT_HEDGE_MS = 2_200;
+/**
+ * Start a second provider in parallel when the first has not answered after this long. The
+ * translators answer in 0.4 to 0.8 s, and in 1.0 s for one request in ten, so a translator
+ * still silent after this is having a bad moment, and the listener should not wait it out.
+ */
+const STT_HEDGE_MS = 1_500;
+const MT_HEDGE_MS = 1_500;
+/**
+ * The keyless voice sends a short piece within 0.9 to 1.5 s when it is well. When it is not,
+ * it drops the connection after about three seconds, tries again, and the sentence is six
+ * seconds late or never spoken. A voice still silent after this long gets company.
+ */
+const TTS_HEDGE_MS = 2_500;
+
+/**
+ * How long after an utterance began the live voice may take to be heard before the pipeline
+ * speaks the sentence itself. The live model starts 1.2 to 3.9 s after the speaker does; a
+ * sentence it has not started by now, it is not going to say in time.
+ */
+const LIVE_COVER_WAIT_MS = 4_500;
+
+const NO_LIVE_MODEL = 'This server has no live model. Each sentence is interpreted once it has ended.';
+
+/**
+ * How long the first recognizer waits for the second opinion, counted from the moment that
+ * was asked for. The quick recognizer answers in 0.4 s (0.7 s for one in ten); asked ahead, at
+ * the first short pause, that is over before the utterance is. Halving the word errors is
+ * worth this much of a wait and no more.
+ */
+const OPINION_WAIT_MS = 700;
+
+/**
+ * An utterance sent ahead is confirmed or withdrawn within the pause that ends an utterance
+ * (1.5 s at most). One that is still waiting after this long belongs to a browser that is gone.
+ */
+const EARLY_MAX_AGE_MS = 10_000;
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+type Recognized = { run: RunResult<SttResult, SttProvider>; ms: number };
+
+/** An utterance that was sent ahead of its end, and what has been started for it. */
+interface EarlyWork {
+  header: AudioUtteranceHeader;
+  pcm: Int16Array;
+  /** Language of the channel when the audio arrived; work for another language is not used. */
+  language: LangCode;
+  controller: AbortController;
+  /** When the second opinion was asked for; it is waited for from then. */
+  askedAt: number;
+  /** What a quick recognizer wrote, for the first recognizer to use ('' when it failed). */
+  opinion?: Promise<string>;
+  /** The recognition itself, where no second opinion is wanted. */
+  recognition?: Promise<Recognized>;
+  expiry: ReturnType<typeof setTimeout>;
+}
 
 interface Utterance {
   id: string;
@@ -116,6 +223,8 @@ interface Utterance {
   job: Omit<TranslationJob, 'history'>;
   controller: AbortController;
   receivedAt: number;
+  /** Length of the audio; undefined for typed text. */
+  audioMs: number | undefined;
   /** Set once the translation has been sent: from then on only speech is outstanding. */
   translatedAt: number | undefined;
   timings: Omit<UtteranceTimings, 'totalMs'>;
@@ -168,6 +277,15 @@ export class InterpreterSession {
   private readonly logger: SessionLogger;
   private readonly logTranscripts: boolean;
   private readonly now: () => number;
+  /** The live engine, per channel. Absent when the server has no live model. */
+  private readonly live: Record<ChannelId, LiveChannel> | undefined;
+  /**
+   * Channels the browser asked to have interpreted live. It asks when their capture starts;
+   * whether they then are depends on the engine in the settings, which can change later.
+   */
+  private readonly liveAsked: Record<ChannelId, boolean> = { outgoing: false, incoming: false };
+  /** Utterances sent ahead that are neither confirmed nor withdrawn yet, by id. */
+  private readonly early = new Map<string, EarlyWork>();
 
   constructor(options: SessionOptions) {
     this.chains = options.chains;
@@ -175,10 +293,102 @@ export class InterpreterSession {
     this.logger = options.logger;
     this.logTranscripts = options.logTranscripts ?? false;
     this.now = options.now ?? Date.now;
+    const provider = options.chains.live;
+    const liveChannel = (channel: ChannelId, model: LiveProvider) =>
+      new LiveChannel({
+        channel,
+        provider: model,
+        logger: options.logger,
+        unconfiguredDetail: options.chains.liveNote,
+        now: this.now,
+        timers: options.liveTimers,
+        onState: (state, detail) => this.sendLiveState(channel, state, detail),
+        onCaption: (kind, text) => {
+          if (!this.closed) this.transport.send({ type: 'live.caption', channel, kind, text });
+        },
+        onAudio: (pcm, sampleRate, seq) => {
+          // A channel that is not spoken shows the running words only.
+          if (this.closed || !this.settings.channels[channel].speak) return;
+          // Never queued: a piece the browser cannot take now would only be late afterwards.
+          this.transport.sendBinary(
+            encodeBinaryFrame({ type: 'live.speech', channel, sampleRate, seq }, pcm16ToBytes(pcm)),
+          );
+        },
+      });
+    this.live = provider
+      ? { outgoing: liveChannel('outgoing', provider), incoming: liveChannel('incoming', provider) }
+      : undefined;
+    // The live channels know their languages from the first moment, like the pipeline does.
+    this.updateSettings(this.settings);
   }
 
   updateSettings(settings: SessionSettings): void {
     this.settings = settings;
+    if (this.closed || !this.live) return;
+    for (const channel of CHANNEL_IDS) {
+      const live = this.live[channel];
+      const { sourceLang, targetLang, engine } = settings.channels[channel];
+      live.configure({ sourceLang, targetLang });
+      if (engine !== 'live') live.close();
+      else if (this.liveAsked[channel] && !live.active) live.open();
+    }
+  }
+
+  // -------------------------------------------------------------------------------------
+  // The live engine
+  // -------------------------------------------------------------------------------------
+
+  /** Capture of `channel` started and the browser wants it interpreted live. Always answered. */
+  openLive(channel: ChannelId): void {
+    if (this.closed) return;
+    this.liveAsked[channel] = true;
+    if (this.settings.channels[channel].engine !== 'live') return this.sendLiveState(channel, 'off');
+    const live = this.live?.[channel];
+    if (!live) return this.sendLiveState(channel, 'unavailable', this.chains.liveNote ?? NO_LIVE_MODEL);
+    live.open();
+  }
+
+  closeLive(channel: ChannelId): void {
+    if (this.closed) return;
+    this.liveAsked[channel] = false;
+    const live = this.live?.[channel];
+    if (live?.active) live.close();
+    else this.sendLiveState(channel, 'off');
+  }
+
+  /** The next piece of a channel's audio, for the live model. */
+  pushLiveAudio(channel: ChannelId, pcm: Int16Array, speech: boolean): void {
+    if (this.closed) return;
+    this.live?.[channel].pushAudio(pcm, speech);
+  }
+
+  /** The keys changed: a live channel that rests because of a rejected key may try again. */
+  resetLiveHealth(): void {
+    if (this.closed || !this.live) return;
+    for (const channel of CHANNEL_IDS) this.live[channel].resetHealth();
+  }
+
+  private sendLiveState(channel: ChannelId, state: LiveState, detail?: string): void {
+    if (this.closed) return;
+    this.transport.send({ type: 'live.state', channel, state, ...(detail ? { detail } : {}) });
+  }
+
+  /**
+   * Whether the live voice has said this utterance, so that the pipeline must not say it
+   * again. Waits for the live voice when the utterance began only a moment ago.
+   */
+  private async spokenByLive(utterance: Utterance): Promise<boolean> {
+    const live = this.live?.[utterance.channel];
+    // Typed text has no audio: the live model never heard it.
+    if (!live || utterance.settings.engine !== 'live' || utterance.audioMs === undefined) return false;
+    const startedAt = utterance.receivedAt - utterance.audioMs;
+    const covered = await live.covered(
+      startedAt,
+      startedAt + LIVE_COVER_WAIT_MS,
+      utterance.controller.signal,
+    );
+    if (utterance.controller.signal.aborted) throw new AbortedError();
+    return covered;
   }
 
   /** Forget the conversation context (new topic or new meeting). */
@@ -228,6 +438,7 @@ export class InterpreterSession {
 
   cancel(id: string): void {
     this.inFlight.get(id)?.controller.abort();
+    this.dropEarly(id);
   }
 
   /** Abort everything; no further events are sent. */
@@ -235,6 +446,8 @@ export class InterpreterSession {
     this.closed = true;
     for (const utterance of this.inFlight.values()) utterance.controller.abort();
     this.inFlight.clear();
+    for (const id of [...this.early.keys()]) this.dropEarly(id);
+    if (this.live) for (const channel of CHANNEL_IDS) this.live[channel].dispose();
   }
 
   // -------------------------------------------------------------------------------------
@@ -243,30 +456,211 @@ export class InterpreterSession {
 
   submitAudio(header: AudioUtteranceHeader, pcm: Int16Array): void {
     if (this.closed) return;
+    if (header.early) this.startAhead(header, pcm);
+    else this.accept(header, pcm, undefined);
+  }
+
+  /**
+   * The utterance sent ahead under `id` ended as it was sent. It becomes an ordinary
+   * utterance, with whatever was started for it in the meantime.
+   */
+  commit(id: string, channel: ChannelId): void {
+    if (this.closed) return;
+    const work = this.early.get(id);
+    if (!work || work.header.channel !== channel) {
+      // The browser has let go of the audio by now, so this utterance cannot be interpreted.
+      // It has to know: on its screen the utterance is waiting for its words.
+      if (ID_PATTERN.test(id) && !this.inFlight.has(id)) {
+        this.emitError(id, channel, 'stt', 'bad_request', 'the audio of this utterance did not arrive');
+      }
+      return;
+    }
+    this.early.delete(id);
+    clearTimeout(work.expiry);
+    this.accept({ ...work.header, early: false }, work.pcm, work);
+  }
+
+  /**
+   * An utterance at its first short pause, before it is known to be over: start what can be
+   * started. Nothing is checked aloud and nothing is sent: if the audio is unusable, the
+   * utterance says so when it is confirmed.
+   */
+  private startAhead(header: AudioUtteranceHeader, pcm: Int16Array): void {
     const { id, channel } = header;
-    if (!this.admit(id, channel, 'stt')) return;
+    if (!ID_PATTERN.test(id) || this.inFlight.has(id) || this.early.has(id)) return;
+    // One utterance per channel can be ahead of its end; a newer one means the older was given up.
+    for (const [other, work] of this.early) if (work.header.channel === channel) this.dropEarly(other);
+
+    const language = this.settings.channels[channel].sourceLang;
+    const controller = new AbortController();
+    const expiry = setTimeout(() => this.dropEarly(id), EARLY_MAX_AGE_MS);
+    expiry.unref?.();
+    const work: EarlyWork = { header, pcm, language, controller, askedAt: this.now(), expiry };
+    this.early.set(id, work);
+
+    const roles = this.chains.recognizers;
+    const audioMs = Math.round((pcm.length / UTTERANCE_SAMPLE_RATE) * 1000);
+    const usable =
+      header.sampleRate === UTTERANCE_SAMPLE_RATE &&
+      audioMs >= LIMITS.minUtteranceMs &&
+      audioMs <= LIMITS.maxUtteranceMs &&
+      pcmRms(pcm) >= SILENCE_RMS;
+    if (!roles || !usable) return;
+
+    if (this.wantsOpinion(language)) {
+      work.opinion = this.askOpinion(pcm, language, controller.signal);
+    } else {
+      // Only recognizers that may run ahead: this request is lost when the speaker goes on.
+      const startedAt = this.now();
+      work.recognition = this.chains.stt
+        .run(
+          (provider, signal) =>
+            provider.transcribe({
+              pcm,
+              sampleRate: header.sampleRate,
+              language,
+              hints: this.hints(),
+              signal,
+            }),
+          {
+            signal: controller.signal,
+            filter: (provider) => provider.supportsLanguage(language) && roles.ahead(provider),
+            rank: (provider) => this.chains.sttRank(provider, language),
+            hedgeAfterMs: (provider) => this.chains.sttHedgeMs?.(provider, audioMs) ?? STT_HEDGE_MS,
+          },
+        )
+        .then((run) => ({ run, ms: this.now() - startedAt }));
+      work.recognition.catch(() => undefined);
+    }
+  }
+
+  private dropEarly(id: string): void {
+    const work = this.early.get(id);
+    if (!work) return;
+    this.early.delete(id);
+    clearTimeout(work.expiry);
+    work.controller.abort();
+  }
+
+  private hints(): string[] {
+    return this.settings.glossary.map((entry) => entry.term);
+  }
+
+  /** Is there, for `language`, a recognizer that takes a second opinion and one that can write it? */
+  private wantsOpinion(language: LangCode): boolean {
+    const roles = this.chains.recognizers;
+    if (!roles?.wantsSecondOpinion(language)) return false;
+    const usable = this.chains.stt.providers.filter(
+      (provider) => provider.isConfigured() && provider.supportsLanguage(language),
+    );
+    return (
+      usable.some((provider) => roles.takesSecondOpinion(provider)) &&
+      usable.some((provider) => roles.ahead(provider))
+    );
+  }
+
+  /** What a quick recognizer writes for `pcm`. Never rejects: no opinion is ''. */
+  private askOpinion(pcm: Int16Array, language: LangCode, signal: AbortSignal): Promise<string> {
+    const roles = this.chains.recognizers;
+    if (!roles) return Promise.resolve('');
+    return this.chains.stt
+      .run(
+        (provider, attempt) =>
+          provider.transcribe({
+            pcm,
+            sampleRate: UTTERANCE_SAMPLE_RATE,
+            language,
+            hints: this.hints(),
+            signal: attempt,
+          }),
+        {
+          signal,
+          filter: (provider) => provider.supportsLanguage(language) && roles.ahead(provider),
+          rank: (provider) => roles.opinionRank(provider),
+        },
+      )
+      .then(
+        (run) => normalizeTranscript(run.value.text).slice(0, LIMITS.maxTextChars),
+        () => '',
+      );
+  }
+
+  /** The second opinion, if it is there within `OPINION_WAIT_MS` of having been asked for. */
+  private async opinionInTime(
+    opinion: Promise<string>,
+    askedAt: number,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const left = askedAt + OPINION_WAIT_MS - this.now();
+    if (left <= 0) return Promise.race([opinion, Promise.resolve('')]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve(''), left);
+      signal.addEventListener('abort', () => resolve(''), { once: true });
+    });
+    try {
+      return await Promise.race([opinion, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** An utterance that is over: recognize, translate, speak. `ahead` is what was started for it early. */
+  private accept(header: AudioUtteranceHeader, pcm: Int16Array, ahead: EarlyWork | undefined): void {
+    const { id, channel } = header;
+    if (!this.admit(id, channel, 'stt')) {
+      ahead?.controller.abort();
+      return;
+    }
+    const giveUp = <T>(result: T): T => {
+      ahead?.controller.abort();
+      return result;
+    };
 
     if (header.sampleRate !== UTTERANCE_SAMPLE_RATE) {
       this.emitError(id, channel, 'stt', 'bad_request', `audio must be ${UTTERANCE_SAMPLE_RATE} Hz mono PCM`);
-      return;
+      return giveUp(undefined);
     }
     // Trust the payload, not the header, for the duration.
     const audioMs = Math.round((pcm.length / UTTERANCE_SAMPLE_RATE) * 1000);
-    if (audioMs < LIMITS.minUtteranceMs) return this.emitDropped(id, channel, 'too_short');
-    if (audioMs > LIMITS.maxUtteranceMs) return this.emitDropped(id, channel, 'too_long');
-    if (pcmRms(pcm) < SILENCE_RMS) return this.emitDropped(id, channel, 'no_speech', 'silent audio');
+    if (audioMs < LIMITS.minUtteranceMs) return giveUp(this.emitDropped(id, channel, 'too_short'));
+    if (audioMs > LIMITS.maxUtteranceMs) return giveUp(this.emitDropped(id, channel, 'too_long'));
+    if (pcmRms(pcm) < SILENCE_RMS) {
+      return giveUp(this.emitDropped(id, channel, 'no_speech', 'silent audio'));
+    }
 
     const lag = header.playbackLagMs;
     this.playbackLag[channel] = { ms: Number.isFinite(lag) ? Math.max(0, lag) : 0, at: this.now() };
 
-    const utterance = this.begin(id, channel, header.forcedSplit);
+    const utterance = this.begin(id, channel, header.forcedSplit, audioMs);
     const language = utterance.job.sourceLang;
-    const hints = this.settings.glossary.map((entry) => entry.term);
+    const hints = this.hints();
+    // What was started ahead belongs to this utterance now, and goes when it goes.
+    const early = ahead && ahead.language === language ? ahead : undefined;
+    if (ahead) {
+      if (!early) ahead.controller.abort();
+      else
+        utterance.controller.signal.addEventListener('abort', () => ahead.controller.abort(), { once: true });
+    }
 
     // Recognition starts immediately, in parallel with whatever is still in the lanes.
-    const sttStartedAt = this.now();
-    const recognition = this.chains.stt
-      .run(
+    const recognize = async (): Promise<Recognized> => {
+      // Started at the first short pause: with luck the answer is already there.
+      if (early?.recognition) {
+        const done = await early.recognition.catch(() => undefined);
+        if (done) return done;
+        if (utterance.controller.signal.aborted) throw new AbortedError();
+      }
+      const startedAt = this.now();
+      const roles = this.chains.recognizers;
+      let secondOpinion = '';
+      if (roles && this.wantsOpinion(language)) {
+        const askedAt = early?.opinion ? early.askedAt : startedAt;
+        const opinion = early?.opinion ?? this.askOpinion(pcm, language, utterance.controller.signal);
+        secondOpinion = await this.opinionInTime(opinion, askedAt, utterance.controller.signal);
+        if (utterance.controller.signal.aborted) throw new AbortedError();
+      }
+      const run = await this.chains.stt.run(
         (provider, signal) =>
           provider.transcribe({
             pcm,
@@ -276,6 +670,7 @@ export class InterpreterSession {
             translate: this.chains.recognizerMayTranslate
               ? { ...utterance.job, history: this.memory.recent() }
               : undefined,
+            ...(secondOpinion && roles?.takesSecondOpinion(provider) ? { secondOpinion } : {}),
             signal,
           }),
         {
@@ -284,8 +679,10 @@ export class InterpreterSession {
           rank: (provider) => this.chains.sttRank(provider, language),
           hedgeAfterMs: (provider) => this.chains.sttHedgeMs?.(provider, audioMs) ?? STT_HEDGE_MS,
         },
-      )
-      .then((run) => ({ run, ms: this.now() - sttStartedAt }));
+      );
+      return { run, ms: this.now() - startedAt };
+    };
+    const recognition = recognize();
     // The lane awaits this later; make sure an early rejection is not reported as unhandled.
     recognition.catch(() => undefined);
 
@@ -345,7 +742,7 @@ export class InterpreterSession {
       return;
     }
 
-    const utterance = this.begin(id, channel, false);
+    const utterance = this.begin(id, channel, false, undefined);
     this.transport.send({
       type: 'utterance.transcript',
       id,
@@ -419,8 +816,11 @@ export class InterpreterSession {
     this.onSpeechLane(utterance, async () => {
       const waited = this.now() - (utterance.translatedAt ?? this.now());
       let notSpoken: 'late' | 'incomplete' | undefined;
+      let spokenBy: 'live' | undefined;
       if (!utterance.settings.speak) {
         // Captions only.
+      } else if (await this.spokenByLive(utterance)) {
+        spokenBy = 'live';
       } else if (waited > MAX_SPEECH_DELAY_MS) {
         notSpoken = 'late';
         this.logger.warn({ id, channel, waitedMs: waited }, 'speech skipped: the voice fell too far behind');
@@ -437,6 +837,7 @@ export class InterpreterSession {
         channel,
         timings,
         ...(notSpoken ? { notSpoken } : {}),
+        ...(spokenBy ? { spokenBy } : {}),
       });
       this.logger.debug({ id, channel, ...timings }, 'utterance done');
     });
@@ -472,6 +873,7 @@ export class InterpreterSession {
         {
           signal,
           filter: (tts) => tts.supportsLanguage(lang),
+          hedgeAfterMs: TTS_HEDGE_MS,
           // The caption is already on screen: better no voice now than a voice much later.
           impatient: true,
         },
@@ -552,7 +954,7 @@ export class InterpreterSession {
     return this.now() - report.at <= LAG_REPORT_MAX_AGE_MS ? report.ms : 0;
   }
 
-  private begin(id: string, channel: ChannelId, fragment: boolean): Utterance {
+  private begin(id: string, channel: ChannelId, fragment: boolean, audioMs: number | undefined): Utterance {
     const settings = this.settings.channels[channel];
     const utterance: Utterance = {
       id,
@@ -568,6 +970,7 @@ export class InterpreterSession {
       },
       controller: new AbortController(),
       receivedAt: this.now(),
+      audioMs,
       translatedAt: undefined,
       timings: {},
     };

@@ -438,7 +438,7 @@
   isolation: isolate;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: auto minmax(clamp(72px, calc(46vh - 250px), 240px), 1fr) auto auto;
+  grid-template-rows: auto minmax(clamp(72px, calc(46vh - 290px), 240px), 1fr) auto auto;
   column-gap: 40px;
   padding: 20px var(--page-x) 18px;
   border-bottom: 1px solid var(--hair);

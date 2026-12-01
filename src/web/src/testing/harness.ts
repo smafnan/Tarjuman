@@ -16,9 +16,15 @@
 import { vi } from 'vitest';
 
 import {
+  bytesToPcm16,
   decodeBinaryFrame,
   encodeBinaryFrame,
+  pcm16ToBytes,
   type AudioUtteranceHeader,
+  type BinaryFrameHeader,
+  type LiveAudioHeader,
+  type LiveInfo,
+  type LiveSpeechHeader,
   type ServerMessage,
   type SpeechChunkHeader,
 } from '../../../shared/protocol';
@@ -34,6 +40,7 @@ const DEFAULT_OUTPUTS: FakeDevice[] = [
   { deviceId: 'phones-id', label: 'Headphones (USB Headset)' },
 ];
 const DEFAULT_INPUTS: FakeDevice[] = [{ deviceId: 'mic-id', label: 'Microphone (USB Headset)' }];
+const DEFAULT_INPUT_LABEL = 'Microphone (USB Headset)';
 
 /** The machine the fake browser runs on. `uninstallBrowser` resets it. */
 export const env = {
@@ -49,6 +56,15 @@ export const env = {
   autoplayBlocked: false,
   /** New contexts report "suspended" until something starts them, as real ones do for a moment. */
   startSuspended: false,
+  /** Name of the device getUserMedia opens (the microphone, or the line-in of the other side). */
+  inputLabel: DEFAULT_INPUT_LABEL,
+  /**
+   * What the user picks in the sharing dialog. A tab's sound never contains this page's own;
+   * a window's or a screen's does. Null: the browser does not say what was shared.
+   */
+  sharedSurface: null as 'browser' | 'window' | 'monitor' | null,
+  /** What the server says about its live engine when it accepts a session. */
+  live: { available: false, label: null } as LiveInfo,
 };
 
 /** Sample rate of decoded test audio. Low, so minutes of it cost nothing. */
@@ -65,8 +81,22 @@ export function testAudio(speechS: number, leadS = 0, tailS = 0): Uint8Array {
 /** Bytes the fake decoder rejects, like a truncated MP3. */
 export const UNDECODABLE_AUDIO = new Uint8Array([0xff, 0, 0]);
 
+/** Sample rate of the live voice in tests (the real one is 24 kHz; the bus must not care). */
+export const LIVE_VOICE_RATE = 24_000;
+
+/**
+ * A piece of the live engine's voice: `seconds` of 16-bit PCM at `LIVE_VOICE_RATE`, a tone at
+ * `level` of full scale (0 = silence).
+ */
+export function livePcm(seconds: number, level = 0.25): Int16Array {
+  return new Int16Array(Math.round(seconds * LIVE_VOICE_RATE)).fill(Math.round(level * 0x7fff));
+}
+
 class FakeAudioBuffer {
   readonly numberOfChannels = 1;
+
+  /** The page wrote samples into a buffer it made: raw audio it received (the live voice). */
+  written = false;
 
   private constructor(
     private readonly samples: Float32Array,
@@ -93,6 +123,10 @@ class FakeAudioBuffer {
   }
   getChannelData(): Float32Array {
     return this.samples;
+  }
+  copyToChannel(source: Float32Array): void {
+    this.samples.set(source);
+    this.written = true;
   }
 }
 
@@ -130,7 +164,9 @@ export class FakeSource extends FakeNode {
     this.startedAt = at;
     this.offset = offset;
     this.duration = duration ?? (this.buffer?.duration ?? 0) - offset;
-    (this.buffer?.decoded === false ? this.ctx.marks : this.ctx.sources).push(this);
+    const buffer = this.buffer;
+    if (buffer?.decoded === false) (buffer.written ? this.ctx.pieces : this.ctx.marks).push(this);
+    else this.ctx.sources.push(this);
   }
   stop(): void {
     this.stopped = true;
@@ -138,6 +174,12 @@ export class FakeSource extends FakeNode {
   /** Context time at which the source falls silent. */
   get endsAt(): number {
     return (this.startedAt ?? 0) + this.duration;
+  }
+  /** Loudest sample of what the source plays. */
+  get peak(): number {
+    let peak = 0;
+    for (const sample of this.buffer?.getChannelData() ?? []) peak = Math.max(peak, Math.abs(sample));
+    return peak;
   }
 }
 
@@ -156,6 +198,8 @@ export class FakeAudioContext extends EventTarget {
   sources: FakeSource[] = [];
   /** Sources that play a buffer the page made itself: silent ones, started only for their "ended" event. */
   marks: FakeSource[] = [];
+  /** Sources that play raw audio the page received: the pieces of the live voice, in order. */
+  pieces: FakeSource[] = [];
   streamSources: FakeNode[] = [];
   resumeCalls = 0;
   sinkCalls: string[] = [];
@@ -239,7 +283,7 @@ export class FakeAudioContext extends EventTarget {
     // An "ended" handler may start a source that is over by now as well, hence the rounds.
     for (let fired = true; fired;) {
       fired = false;
-      for (const source of [...this.sources, ...this.marks]) {
+      for (const source of [...this.sources, ...this.pieces, ...this.marks]) {
         if (source.ended || source.stopped || source.startedAt === null) continue;
         if (source.endsAt <= this.currentTime) {
           source.ended = true;
@@ -269,6 +313,10 @@ export class FakeAudioContext extends EventTarget {
   get live(): FakeSource[] {
     return this.sources.filter((source) => !source.stopped && !source.ended);
   }
+  /** Pieces of the live voice that are scheduled and neither stopped nor finished. */
+  get streaming(): FakeSource[] {
+    return this.pieces.filter((source) => !source.stopped && !source.ended);
+  }
 }
 
 export class FakeWebSocket {
@@ -277,6 +325,7 @@ export class FakeWebSocket {
   readyState = 0;
   binaryType = '';
   sent: (string | ArrayBuffer)[] = [];
+  private liveSeq = 0;
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string | ArrayBuffer }) => void) | null = null;
   onclose: (() => void) | null = null;
@@ -305,6 +354,7 @@ export class FakeWebSocket {
         version: 'test',
         protocol: 1,
         providers: { stt: [], mt: [], tts: [] },
+        live: env.live,
         voices: [],
         keysWritable: true,
         authRequired: false,
@@ -333,6 +383,18 @@ export class FakeWebSocket {
       ...header,
     };
     const frame = encodeBinaryFrame(full, testAudio(speechS, leadS, tailS));
+    this.onmessage?.({ data: frame.buffer as ArrayBuffer });
+  }
+  /** Send the next piece of the live engine's voice (see `livePcm`). */
+  liveSpeech(channel: ChannelId, pcm: Int16Array, header: Partial<LiveSpeechHeader> = {}): void {
+    const full: LiveSpeechHeader = {
+      type: 'live.speech',
+      channel,
+      sampleRate: LIVE_VOICE_RATE,
+      seq: this.liveSeq++,
+      ...header,
+    };
+    const frame = encodeBinaryFrame(full, pcm16ToBytes(pcm));
     this.onmessage?.({ data: frame.buffer as ArrayBuffer });
   }
   /** The server interprets an utterance: caption, translation, one chunk of speech, done. */
@@ -364,25 +426,42 @@ export class FakeWebSocket {
       .filter((data): data is string => typeof data === 'string')
       .map((data) => JSON.parse(data) as Record<string, unknown>);
   }
-  /** Headers of the utterances the browser sent, oldest first. */
-  get utterances(): AudioUtteranceHeader[] {
+  private get binary(): { header: BinaryFrameHeader; payload: Uint8Array }[] {
     return this.sent
       .filter((data): data is ArrayBuffer => typeof data !== 'string')
-      .map((data) => decodeBinaryFrame(new Uint8Array(data)).header as AudioUtteranceHeader);
+      .map((data) => {
+        const frame = decodeBinaryFrame(new Uint8Array(data));
+        return { header: frame.header as BinaryFrameHeader, payload: frame.payload };
+      });
+  }
+  /** Headers of the utterances the browser sent, oldest first. */
+  get utterances(): AudioUtteranceHeader[] {
+    return this.binary
+      .map((frame) => frame.header)
+      .filter((header): header is AudioUtteranceHeader => header.type === 'utterance.audio');
+  }
+  /** The audio the browser streamed to the live engine, oldest first. */
+  get liveAudio(): { header: LiveAudioHeader; pcm: Int16Array }[] {
+    const out: { header: LiveAudioHeader; pcm: Int16Array }[] = [];
+    for (const { header, payload } of this.binary) {
+      if (header.type === 'live.audio') out.push({ header, pcm: bytesToPcm16(payload) });
+    }
+    return out;
   }
 }
 
-export function fakeStream(label: string): MediaStream {
+export function fakeStream(label: string, video: { displaySurface?: string } | null = null): MediaStream {
   const track = Object.assign(new EventTarget(), {
     label,
     readyState: 'live' as const,
     stop(): void {},
     getSettings: () => ({}),
   });
+  const videoTrack = video && { stop(): void {}, getSettings: () => video };
   return {
     getAudioTracks: () => [track],
-    getVideoTracks: () => [],
-    getTracks: () => [track],
+    getVideoTracks: () => (videoTrack ? [videoTrack] : []),
+    getTracks: () => (videoTrack ? [track, videoTrack] : [track]),
   } as unknown as MediaStream;
 }
 
@@ -454,10 +533,10 @@ export function installBrowser(saved?: unknown, options: BrowserOptions = {}): B
     async getUserMedia() {
       await prompt;
       env.permission = true;
-      return fakeStream('Microphone (USB Headset)');
+      return fakeStream(env.inputLabel);
     },
     async getDisplayMedia() {
-      return fakeStream('Tab');
+      return fakeStream('Tab', env.sharedSurface ? { displaySurface: env.sharedSurface } : null);
     },
   });
 
@@ -514,6 +593,9 @@ export function uninstallBrowser(): void {
   env.refuseStreamAttach = false;
   env.autoplayBlocked = false;
   env.startSuspended = false;
+  env.inputLabel = DEFAULT_INPUT_LABEL;
+  env.sharedSurface = null;
+  env.live = { available: false, label: null };
 }
 
 /** Let queued promise continuations and zero-delay timers run (real timers only). */

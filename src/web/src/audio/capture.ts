@@ -24,10 +24,23 @@ export interface CaptureCallbacks {
    * declared over; the speech itself stopped `segment.trailingSilenceMs` before that.
    */
   onSegment(segment: Segment, reportedAt: number): void;
+  /**
+   * The utterance so far at its first short pause, offered ahead of its end so that
+   * recognition can start. Followed either by `onAheadWithdrawn` (the speaker went on) or by
+   * `onSegment` with `sentAhead` set (it ended as offered).
+   */
+  onAhead?(segment: Segment, reportedAt: number): void;
+  onAheadWithdrawn?(): void;
   /** True the moment speech starts, false when the utterance is over. */
   onSpeaking(speaking: boolean): void;
   /** Input level 0..1 (perceptual scale), at most every 100 ms. */
   onLevel(level: number): void;
+  /**
+   * Every frame, after the segmenter has seen it. `speaking`: an utterance is running (true
+   * through the pause that ends it). `ignored`: the frame was treated as silence (see setGate).
+   * `samples` is only valid during the call.
+   */
+  onFrame?(samples: Float32Array, speaking: boolean, ignored: boolean): void;
 }
 
 /** Map RMS amplitude to a 0..1 meter value over a 60 dB range. */
@@ -85,6 +98,8 @@ export class CaptureChannel {
       onSpeechStart: () => callbacks.onSpeaking(true),
       onSpeechEnd: () => callbacks.onSpeaking(false),
       onSegment: (segment) => callbacks.onSegment(segment, Date.now()),
+      onAhead: (segment) => callbacks.onAhead?.(segment, Date.now()),
+      onAheadWithdrawn: () => callbacks.onAheadWithdrawn?.(),
     });
   }
 
@@ -180,6 +195,7 @@ export class CaptureChannel {
     if (!this.vad) return;
     const ignored = this.gateClosed || performance.now() < this.mutedUntil;
     this.segmenter.push(frame, ignored ? 0 : speechProbability);
+    this.callbacks.onFrame?.(frame, this.segmenter.speaking, ignored);
 
     let sum = 0;
     for (let i = 0; i < frame.length; i++) {

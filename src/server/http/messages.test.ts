@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { DEFAULT_SESSION_SETTINGS } from '../../shared/settings';
-import { parseAudioHeader, parseClientMessage } from './messages';
+import { isLiveAudioFrame, parseAudioHeader, parseClientMessage, parseLiveAudioHeader } from './messages';
 
 const header = {
   type: 'utterance.audio',
@@ -22,6 +22,19 @@ describe('messages from the browser', () => {
     });
     expect(parseClientMessage(JSON.stringify({ type: 'speech.start', channel: 'sideways' })).ok).toBe(false);
     expect(parseClientMessage(JSON.stringify({ type: 'speech.start' })).ok).toBe(false);
+  });
+
+  it('accepts the requests to open and close the live engine for a channel', () => {
+    expect(parseClientMessage(JSON.stringify({ type: 'live.open', channel: 'incoming' }))).toEqual({
+      ok: true,
+      value: { type: 'live.open', channel: 'incoming' },
+    });
+    expect(parseClientMessage(JSON.stringify({ type: 'live.close', channel: 'outgoing' }))).toEqual({
+      ok: true,
+      value: { type: 'live.close', channel: 'outgoing' },
+    });
+    expect(parseClientMessage(JSON.stringify({ type: 'live.open', channel: 'both' })).ok).toBe(false);
+    expect(parseClientMessage(JSON.stringify({ type: 'live.close' })).ok).toBe(false);
   });
 
   it('repairs settings instead of refusing the session', () => {
@@ -68,5 +81,45 @@ describe('audio headers from the browser', () => {
     expect(parseAudioHeader({ ...header, playbackLagMs: -1 }).ok).toBe(false);
     expect(parseAudioHeader({ ...header, forcedSplit: undefined }).ok).toBe(false);
     expect(parseAudioHeader(null).ok).toBe(false);
+  });
+});
+
+describe('live audio headers from the browser', () => {
+  const live = { type: 'live.audio', channel: 'incoming', sampleRate: 16_000, speech: true };
+
+  it('tells live audio from an utterance by the header', () => {
+    expect(isLiveAudioFrame(live)).toBe(true);
+    expect(isLiveAudioFrame(header)).toBe(false);
+    expect(isLiveAudioFrame(null)).toBe(false);
+    expect(isLiveAudioFrame('live.audio')).toBe(false);
+  });
+
+  it('accepts a tenth of a second of 16 kHz audio, with or without speech', () => {
+    expect(parseLiveAudioHeader(live, 3_200)).toEqual({ ok: true, value: live });
+    expect(parseLiveAudioHeader({ ...live, speech: false, channel: 'outgoing' }, 3_200)).toEqual({
+      ok: true,
+      value: { ...live, speech: false, channel: 'outgoing' },
+    });
+    // Empty and full frames are whole frames too.
+    expect(parseLiveAudioHeader(live, 0).ok).toBe(true);
+    expect(parseLiveAudioHeader(live, 32_000).ok).toBe(true);
+  });
+
+  it('refuses half samples and frames longer than a second', () => {
+    expect(parseLiveAudioHeader(live, 3_201)).toEqual({
+      ok: false,
+      error: 'live audio must be 16-bit PCM: an even number of bytes',
+    });
+    expect(parseLiveAudioHeader(live, 32_002)).toEqual({
+      ok: false,
+      error: 'a live audio frame holds at most 1000 ms',
+    });
+  });
+
+  it('refuses other sample rates, unknown channels and missing fields', () => {
+    expect(parseLiveAudioHeader({ ...live, sampleRate: 48_000 }, 3_200).ok).toBe(false);
+    expect(parseLiveAudioHeader({ ...live, channel: 'sideways' }, 3_200).ok).toBe(false);
+    expect(parseLiveAudioHeader({ ...live, speech: 'yes' }, 3_200).ok).toBe(false);
+    expect(parseLiveAudioHeader({ type: 'live.audio' }, 3_200).ok).toBe(false);
   });
 });

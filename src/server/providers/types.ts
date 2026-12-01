@@ -127,6 +127,13 @@ export interface SttRequest {
    * `SttResult.translations`; pure speech recognizers ignore it.
    */
   translate?: TranslationJob;
+  /**
+   * What a faster recognizer wrote for the same audio. A recognizer that hears the audio
+   * itself and understands language (a multimodal model) settles unclear words with it:
+   * measured on Urdu, its word errors fell from 39 % to 15 %, and it no longer answered in
+   * Latin letters or in Hindi script. Pure speech recognizers ignore it.
+   */
+  secondOpinion?: string;
   signal: AbortSignal;
 }
 
@@ -215,3 +222,66 @@ export interface TtsProvider extends ProviderBase {
 }
 
 export type AnyProvider = SttProvider | MtProvider | TtsProvider;
+
+// ---------------------------------------------------------------------------------------
+// Live interpretation: speech in, speech out, while the speaker is still talking
+// ---------------------------------------------------------------------------------------
+
+export interface LiveRequest {
+  /**
+   * Language the speaker on this channel uses. Live models guess the language by themselves;
+   * this steers the guess, which goes wrong for Urdu often enough to matter.
+   */
+  sourceLang: LangCode;
+  /** Language the model speaks. */
+  targetLang: LangCode;
+  /** Aborting it gives up a session that is still being opened. */
+  signal: AbortSignal;
+}
+
+/** What a live session reports. Called in the order things happen, and never after `onClose`. */
+export interface LiveEvents {
+  /**
+   * The next piece of the translated voice, mono signed 16-bit PCM. The pieces follow each
+   * other in real time and are silent while the model has nothing to say.
+   */
+  onAudio(pcm: Int16Array, sampleRate: number): void;
+  /** More of what the model heard; continues the text reported before. */
+  onSourceText(text: string): void;
+  /** More of what the model is saying; continues the text reported before. */
+  onTargetText(text: string): void;
+  /** The service will end this session in about `msLeft`: time to open its successor. */
+  onClosing(msLeft: number): void;
+  /** The session is over. `error` is set unless it ended through `LiveSession.close()`. */
+  onClose(error: ProviderError | undefined): void;
+}
+
+export interface LiveSession {
+  /** Mono signed 16-bit PCM at the provider's `inputSampleRate`, in the order it was captured. */
+  send(pcm: Int16Array): void;
+  /** End the session normally; `onClose(undefined)` follows. Safe to call more than once. */
+  close(): void;
+}
+
+/**
+ * A streaming speech-to-speech translator. Like the other providers it keeps no state of
+ * its own between sessions: when to open one, when to give up on it and when to rest belong
+ * to the pipeline (`LiveChannel`).
+ */
+export interface LiveProvider {
+  /** Stable id used in config, logs and the UI, e.g. `gemini-live-translate`. */
+  readonly id: string;
+  readonly label: string;
+  readonly requiresKey: boolean;
+  /** Sample rate of the audio `LiveSession.send` takes. */
+  readonly inputSampleRate: number;
+  /** Deadline in ms for `open` to be answered. */
+  readonly timeoutMs: number;
+  isConfigured(): boolean;
+  supports(sourceLang: LangCode, targetLang: LangCode): boolean;
+  /**
+   * Open a session. Resolves once the model has accepted the set-up; from then on `events`
+   * are called. @throws ProviderError when the session cannot be opened.
+   */
+  open(request: LiveRequest, events: LiveEvents): Promise<LiveSession>;
+}

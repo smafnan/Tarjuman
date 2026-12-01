@@ -6,6 +6,8 @@ import '@fontsource-variable/noto-nastaliq-urdu';
 import '@fontsource-variable/noto-naskh-arabic';
 import './styles/base.css';
 import './styles/layout.css';
+import './styles/live.css';
+import './styles/guide.css';
 
 import { RotateCcw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';

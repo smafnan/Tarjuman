@@ -1,15 +1,19 @@
 import {
+  bytesToPcm16,
   decodeBinaryFrame,
   encodeBinaryFrame,
   pcm16ToBytes,
   PROTOCOL_VERSION,
+  UTTERANCE_SAMPLE_RATE,
   WS_PATH,
   type AudioUtteranceHeader,
   type ClientMessage,
+  type LiveAudioHeader,
+  type LiveSpeechHeader,
   type ServerMessage,
   type SpeechChunkHeader,
 } from '../../../shared/protocol';
-import type { SessionSettings } from '../../../shared/settings';
+import { isChannelId, type ChannelId, type SessionSettings } from '../../../shared/settings';
 import type { ConnectionState } from '../state/types';
 import { getAccessToken } from './api';
 
@@ -23,6 +27,8 @@ export interface ConnectionHandlers {
   onState(state: ConnectionState): void;
   onMessage(message: ServerMessage): void;
   onSpeech(header: SpeechChunkHeader, audio: Uint8Array): void;
+  /** The next piece of the live engine's voice for a channel. */
+  onLiveSpeech(header: LiveSpeechHeader, pcm: Int16Array): void;
   /** Settings to open the session with (also used after every reconnect). */
   getSettings(): SessionSettings;
 }
@@ -47,6 +53,24 @@ function isSpeechHeader(header: unknown): header is SpeechChunkHeader {
     typeof h.id === 'string' &&
     (h.channel === 'outgoing' || h.channel === 'incoming') &&
     typeof h.index === 'number'
+  );
+}
+
+/** Sample rates a piece of the live voice may have: what an audio buffer can be made for. */
+const LIVE_RATE_MIN = 8_000;
+const LIVE_RATE_MAX = 96_000;
+
+function isLiveSpeechHeader(header: unknown): header is LiveSpeechHeader {
+  const h = header as Partial<LiveSpeechHeader> | null;
+  return (
+    typeof h === 'object' &&
+    h !== null &&
+    h.type === 'live.speech' &&
+    isChannelId(h.channel) &&
+    typeof h.sampleRate === 'number' &&
+    h.sampleRate >= LIVE_RATE_MIN &&
+    h.sampleRate <= LIVE_RATE_MAX &&
+    typeof h.seq === 'number'
   );
 }
 
@@ -121,7 +145,11 @@ export class ServerConnection {
       }
       try {
         const frame = decodeBinaryFrame(new Uint8Array(event.data));
-        if (isSpeechHeader(frame.header)) this.handlers.onSpeech(frame.header, frame.payload);
+        if (isSpeechHeader(frame.header)) {
+          this.handlers.onSpeech(frame.header, frame.payload);
+        } else if (isLiveSpeechHeader(frame.header)) {
+          this.handlers.onLiveSpeech(frame.header, bytesToPcm16(frame.payload));
+        }
       } catch {
         // A frame we cannot parse is ignored; the utterance simply stays without audio.
       }
@@ -173,6 +201,22 @@ export class ServerConnection {
   sendAudio(header: AudioUtteranceHeader, pcm: Int16Array): boolean {
     if (!this.connected || !this.socket) return false;
     // encodeBinaryFrame returns a freshly allocated, exactly sized array, so its buffer is the frame.
+    this.socket.send(encodeBinaryFrame(header, pcm16ToBytes(pcm)).buffer as ArrayBuffer);
+    return true;
+  }
+
+  /**
+   * Send a piece of a channel's audio to the live engine.
+   * @returns false when there is no ready connection (the audio is not queued).
+   */
+  sendLiveAudio(channel: ChannelId, pcm: Int16Array, speech: boolean): boolean {
+    if (!this.connected || !this.socket) return false;
+    const header: LiveAudioHeader = {
+      type: 'live.audio',
+      channel,
+      sampleRate: UTTERANCE_SAMPLE_RATE,
+      speech,
+    };
     this.socket.send(encodeBinaryFrame(header, pcm16ToBytes(pcm)).buffer as ArrayBuffer);
     return true;
   }

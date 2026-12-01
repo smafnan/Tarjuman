@@ -311,3 +311,122 @@ describe('Segmenter', () => {
     expect(events).toEqual(['start', 'end']);
   });
 });
+
+describe('offering an utterance ahead of its end', () => {
+  function ahead(overrides: Partial<SegmenterOptions> = {}) {
+    const offers: Segment[] = [];
+    const segments: Segment[] = [];
+    const log: string[] = [];
+    const segmenter = new Segmenter(
+      { ...segmenterOptions('normal', 640), ...overrides },
+      {
+        onSpeechStart: () => undefined,
+        onSpeechEnd: () => undefined,
+        onSegment: (segment) => {
+          segments.push(segment);
+          log.push(segment.sentAhead ? 'segment (as offered)' : 'segment');
+        },
+        onAhead: (segment) => {
+          offers.push(segment);
+          log.push('offer');
+        },
+        onAheadWithdrawn: () => log.push('withdrawn'),
+      },
+    );
+    let counter = 0;
+    const feed = (frames: number, probability: number) => {
+      for (let i = 0; i < frames; i++)
+        segmenter.push(new Float32Array(FRAME_SAMPLES).fill(++counter), probability);
+    };
+    return { segmenter, offers, segments, log, feed };
+  }
+
+  it('offers the utterance after eight silent frames, and ends it with the very same audio', () => {
+    const { offers, segments, log, feed } = ahead();
+    feed(30, 0.95);
+    feed(7, 0.02);
+    expect(offers).toHaveLength(0);
+    feed(1, 0.02);
+    expect(offers).toHaveLength(1);
+    expect(segments).toHaveLength(0);
+
+    feed(12, 0.02); // the pause of 640 ms is complete
+    expect(log).toEqual(['offer', 'segment (as offered)']);
+    expect(Array.from(segments[0]!.samples)).toEqual(Array.from(offers[0]!.samples));
+    // Speech plus the short tail; neither holds the rest of the closing pause.
+    expect(offers[0]!.durationMs).toBe((30 + 5) * FRAME_MS);
+    expect(offers[0]!.trailingSilenceMs).toBe(8 * FRAME_MS);
+    expect(segments[0]!.trailingSilenceMs).toBe(20 * FRAME_MS);
+  });
+
+  it('withdraws the offer when the speaker goes on, and offers again at the next pause', () => {
+    const { offers, segments, log, feed } = ahead();
+    feed(30, 0.95);
+    feed(10, 0.02);
+    feed(20, 0.95);
+    expect(log).toEqual(['offer', 'withdrawn']);
+    feed(20, 0.02);
+    expect(log).toEqual(['offer', 'withdrawn', 'offer', 'segment (as offered)']);
+    expect(segments[0]!.samples.length).toBeGreaterThan(offers[0]!.samples.length);
+    expect(Array.from(segments[0]!.samples)).toEqual(Array.from(offers[1]!.samples));
+  });
+
+  it('does not offer what is too short to be an utterance', () => {
+    const { offers, feed } = ahead();
+    feed(3, 0.95); // 96 ms of speech: a click, not a word
+    feed(20, 0.02);
+    expect(offers).toHaveLength(0);
+  });
+
+  it('does not offer when the utterance would end a moment later anyway', () => {
+    // After nine seconds of talking a breath of 260 ms ends the utterance.
+    const long = ahead();
+    long.feed(300, 0.95);
+    long.feed(10, 0.02);
+    expect(long.log).toEqual(['segment']);
+
+    const quick = ahead({ pauseMs: 350 });
+    quick.feed(30, 0.95);
+    quick.feed(12, 0.02);
+    expect(quick.log).toEqual(['segment']);
+  });
+
+  it('can be switched off', () => {
+    const { log, feed } = ahead({ aheadMs: 0 });
+    feed(30, 0.95);
+    feed(21, 0.02);
+    expect(log).toEqual(['segment']);
+  });
+
+  it('confirms an offer when the utterance is ended by hand after it, and not one that never was made', () => {
+    const offered = ahead();
+    offered.feed(30, 0.95);
+    offered.feed(10, 0.02);
+    offered.segmenter.flush();
+    expect(offered.log).toEqual(['offer', 'segment (as offered)']);
+
+    // Ended by hand before the tail was complete: the audio differs from any offer.
+    const early = ahead();
+    early.feed(30, 0.95);
+    early.feed(2, 0.02);
+    early.segmenter.flush();
+    expect(early.log).toEqual(['segment']);
+  });
+
+  it('withdraws the offer when the utterance is thrown away or cut at the length cap', () => {
+    const thrown = ahead();
+    thrown.feed(30, 0.95);
+    thrown.feed(10, 0.02);
+    thrown.segmenter.reset();
+    expect(thrown.log).toEqual(['offer', 'withdrawn']);
+
+    // A long stretch with one short pause near the cap: the cut falls where it is quietest.
+    const capped = ahead({ hardMaxMs: 3_200, softMaxMs: 60_000 });
+    capped.feed(80, 0.95);
+    capped.feed(10, 0.02);
+    capped.feed(1, 0.95);
+    capped.feed(9, 0.02);
+    expect(capped.log.slice(0, 2)).toEqual(['offer', 'withdrawn']);
+    expect(capped.log.filter((entry) => entry === 'segment (as offered)')).toEqual([]);
+  });
+});

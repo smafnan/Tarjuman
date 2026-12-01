@@ -34,8 +34,16 @@ describe('sanitizeSessionSettings', () => {
           voice: 'de-DE-ConradNeural',
           speak: false,
           speechRate: 1.2,
+          engine: 'live',
         },
-        incoming: { sourceLang: 'de', targetLang: 'en', voice: 'auto', speak: true, speechRate: 0.9 },
+        incoming: {
+          sourceLang: 'de',
+          targetLang: 'en',
+          voice: 'auto',
+          speak: true,
+          speechRate: 0.9,
+          engine: 'sentence',
+        },
       },
       captionLangs: ['ur'],
       formality: 'informal',
@@ -43,6 +51,23 @@ describe('sanitizeSessionSettings', () => {
       meetingContext: 'Quarterly planning',
     };
     expect(sanitizeSessionSettings(valid)).toEqual(valid);
+  });
+
+  it("keeps a valid engine per channel and falls back to that channel's default otherwise", () => {
+    // What I say is spoken exactly, sentence by sentence; what I hear follows the speaker live.
+    expect(DEFAULT_SESSION_SETTINGS.channels.outgoing.engine).toBe('sentence');
+    expect(DEFAULT_SESSION_SETTINGS.channels.incoming.engine).toBe('live');
+    const swapped = sanitizeSessionSettings({
+      channels: { outgoing: { engine: 'live' }, incoming: { engine: 'sentence' } },
+    });
+    expect(swapped.channels.outgoing.engine).toBe('live');
+    expect(swapped.channels.incoming.engine).toBe('sentence');
+    // Settings saved by a version without engines, and anything unreadable.
+    for (const engine of [undefined, null, 'streaming', 7, ['live']]) {
+      const result = sanitizeSessionSettings({ channels: { outgoing: { engine }, incoming: { engine } } });
+      expect(result.channels.outgoing.engine).toBe('sentence');
+      expect(result.channels.incoming.engine).toBe('live');
+    }
   });
 
   it('does not hand out the shared default objects', () => {
@@ -77,6 +102,7 @@ describe('sanitizeSessionSettings', () => {
       voice: 'auto',
       speak: false,
       speechRate: 1.3,
+      engine: 'sentence',
     });
     expect(result.channels.incoming).toEqual(DEFAULT_SESSION_SETTINGS.channels.incoming);
   });

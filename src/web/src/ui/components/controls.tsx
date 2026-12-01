@@ -100,6 +100,8 @@ interface SegmentedProps<T extends string> {
   onChange: (value: T) => void;
   disabled?: boolean;
   className?: string;
+  /** Id of a note that explains the choice, read after the group's name. */
+  describedBy?: string;
 }
 
 /** A small set of mutually exclusive options, built on native radio buttons. */
@@ -111,10 +113,11 @@ export function Segmented<T extends string>({
   onChange,
   disabled,
   className,
+  describedBy,
 }: SegmentedProps<T>) {
   const name = useId();
   return (
-    <fieldset className={cx('segmented', className)} disabled={disabled}>
+    <fieldset className={cx('segmented', className)} disabled={disabled} aria-describedby={describedBy}>
       <legend className={hideLabel ? 'visually-hidden' : 'field__label'}>{label}</legend>
       <div className="segmented__options">
         {options.map((option) => (

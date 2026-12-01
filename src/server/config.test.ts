@@ -63,6 +63,18 @@ describe('loadConfig', () => {
     expect(config.providerOrder.stt).toBeUndefined();
   });
 
+  it('has the live engine on unless it is switched off, and takes another model for it', () => {
+    expect(loadConfig({}, '/app').live).toEqual({ enabled: true, model: undefined });
+    expect(loadConfig({ LIVE_ENGINE: 'off' }, '/app').live.enabled).toBe(false);
+    expect(loadConfig({ LIVE_ENGINE: 'OFF ' }, '/app').live.enabled).toBe(false);
+    expect(loadConfig({ LIVE_ENGINE: '0' }, '/app').live.enabled).toBe(false);
+    expect(loadConfig({ LIVE_ENGINE: 'on' }, '/app').live.enabled).toBe(true);
+    expect(loadConfig({ LIVE_ENGINE: '' }, '/app').live.enabled).toBe(true);
+    expect(loadConfig({ LIVE_MODEL: ' some-live-model ' }, '/app').live.model).toBe('some-live-model');
+    // A typo must not silently leave the engine on for somebody who wanted it off.
+    expect(() => loadConfig({ LIVE_ENGINE: 'of' }, '/app')).toThrow(/LIVE_ENGINE: must be "on" or "off"/);
+  });
+
   it('explains what is wrong with a bad value', () => {
     expect(() => loadConfig({ PORT: 'eighty' })).toThrow(/PORT/);
     expect(() => loadConfig({ ACCESS_TOKEN: 'short' })).toThrow(/ACCESS_TOKEN/);

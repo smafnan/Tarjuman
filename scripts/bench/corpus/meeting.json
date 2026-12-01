@@ -1,0 +1,114 @@
+[
+  {
+    "id": "m01",
+    "texts": {
+      "ur": "السلام علیکم سب کو، کیا آپ مجھے ٹھیک سے سن سکتے ہیں؟",
+      "de": "Guten Morgen zusammen, können Sie mich gut hören?",
+      "en": "Good morning everyone, can you hear me well?"
+    }
+  },
+  {
+    "id": "m02",
+    "texts": {
+      "ur": "ریلیز کی ڈیڈ لائن 15 مارچ ہے، لیکن ہم شیڈول سے دو دن پیچھے ہیں۔",
+      "de": "Die Deadline für das Release ist der 15. März, aber wir liegen zwei Tage hinter dem Zeitplan.",
+      "en": "The deadline for the release is March 15th, but we are two days behind schedule."
+    }
+  },
+  {
+    "id": "m03",
+    "texts": {
+      "ur": "ڈیش بورڈ میں آپ دیکھ سکتے ہیں کہ کل سے غلطیوں کی شرح کم ہو کر ساڑھے تین فیصد رہ گئی ہے۔",
+      "de": "Im Dashboard sehen Sie, dass die Fehlerquote seit gestern auf 3,5 Prozent gesunken ist.",
+      "en": "In the dashboard you can see that the error rate has dropped to 3.5 percent since yesterday."
+    }
+  },
+  {
+    "id": "m04",
+    "texts": {
+      "ur": "اگلے اسپرنٹ میں ہم نئے ادائیگی کے نظام کے ساتھ انضمام پر توجہ دیں گے۔",
+      "de": "Im nächsten Sprint konzentrieren wir uns auf die Anbindung an das neue Zahlungssystem.",
+      "en": "In the next sprint we will focus on connecting to the new payment system."
+    }
+  },
+  {
+    "id": "m05",
+    "texts": {
+      "ur": "جی ہاں، بالکل۔",
+      "de": "Ja, genau.",
+      "en": "Yes, exactly."
+    }
+  },
+  {
+    "id": "m06",
+    "texts": {
+      "ur": "جناب ویبر کل دوپہر دو بجے محترمہ خان سے معاہدے کے بارے میں بات کریں گے۔",
+      "de": "Herr Weber wird morgen um 14 Uhr mit Frau Khan über den Vertrag sprechen.",
+      "en": "Mr. Weber will talk to Ms. Khan about the contract tomorrow at 2 p.m."
+    }
+  },
+  {
+    "id": "m07",
+    "texts": {
+      "ur": "کیا آپ مجھے جمعہ تک دستاویزات ای میل کر سکتے ہیں؟",
+      "de": "Könnten Sie mir bitte die Unterlagen bis Freitag per E-Mail schicken?",
+      "en": "Could you please send me the documents by email by Friday?"
+    }
+  },
+  {
+    "id": "m08",
+    "texts": {
+      "ur": "تیسری سہ ماہی کا بجٹ ڈھائی لاکھ یورو ہے، جس میں سے چالیس فیصد پہلے ہی خرچ ہو چکا ہے۔",
+      "de": "Das Budget für das dritte Quartal beträgt 250.000 Euro, davon sind bereits 40 Prozent ausgegeben.",
+      "en": "The budget for the third quarter is 250,000 euros, of which 40 percent has already been spent."
+    }
+  },
+  {
+    "id": "m09",
+    "texts": {
+      "ur": "ہمیں بیک اینڈ میں بگ مل گیا ہے اور ہم نے کل اسٹیجنگ سرور پر اس کے فکس کی جانچ کی۔",
+      "de": "Wir haben den Bug im Backend gefunden und den Fix gestern auf dem Staging-Server getestet.",
+      "en": "We found the bug in the backend and tested the fix on the staging server yesterday."
+    }
+  },
+  {
+    "id": "m10",
+    "texts": {
+      "ur": "میں سمجھ گیا، وضاحت کے لیے آپ کا بہت شکریہ۔",
+      "de": "Das verstehe ich, vielen Dank für die Erklärung.",
+      "en": "I understand, thank you very much for the explanation."
+    }
+  },
+  {
+    "id": "m11",
+    "texts": {
+      "ur": "آئیے میٹنگ کو جمعرات، 7 مئی، صبح ساڑھے دس بجے پر منتقل کر دیں۔",
+      "de": "Lassen Sie uns das Meeting auf Donnerstag, den 7. Mai, um 10:30 Uhr verschieben.",
+      "en": "Let us move the meeting to Thursday, May 7th, at 10:30 a.m."
+    }
+  },
+  {
+    "id": "m12",
+    "texts": {
+      "ur": "کیا انٹرفیس تب بھی کام کرتا ہے جب سو سے زیادہ صارفین بیک وقت لاگ ان ہوں؟",
+      "de": "Funktioniert die Schnittstelle auch, wenn mehr als hundert Nutzer gleichzeitig angemeldet sind?",
+      "en": "Does the interface still work when more than a hundred users are logged in at the same time?"
+    }
+  },
+  {
+    "id": "m13",
+    "texts": {
+      "ur": "نہیں، ہم نے ابھی تک اس کا فیصلہ نہیں کیا۔",
+      "de": "Nein, das haben wir noch nicht entschieden.",
+      "en": "No, we have not decided that yet."
+    }
+  },
+  {
+    "id": "m14",
+    "texts": {
+      "ur": "آپ کے وقت کا شکریہ، میں کل دوپہر تک آپ کو میٹنگ کی کارروائی بھیج دوں گا۔",
+      "de": "Vielen Dank für Ihre Zeit, ich schicke Ihnen das Protokoll bis morgen Mittag.",
+      "en": "Thank you for your time, I will send you the minutes by tomorrow noon."
+    }
+  }
+]

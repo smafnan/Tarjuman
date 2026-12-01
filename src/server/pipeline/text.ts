@@ -329,12 +329,37 @@ export interface SplitOptions {
 
 /**
  * The first chunk decides when the listener hears anything at all: it is synthesized on its
- * own, and the later chunks are synthesized while it plays. A sentence of this size is back
- * from the voice service in well under a second; below the minimum the request overhead
- * dominates and the next sentence may as well ride along.
+ * own, and the later chunks are synthesized while it plays. Below the minimum the request
+ * overhead dominates and the next sentence may as well ride along.
+ *
+ * How long the voice service takes before it sends anything depends on the language. Measured
+ * with text it had not spoken before: German and English come back in about 0.9 s whether the
+ * text has 50 or 125 characters; Urdu takes 0.9 s up to 50 characters, 1.3 s up to 80 and 1.8 s
+ * up to 125. So the first Urdu chunk is kept to about a clause.
  */
 const FIRST_CHUNK_MIN_CHARS = 30;
-const FIRST_CHUNK_MAX_CHARS = 120;
+const FIRST_CHUNK_MAX_CHARS: Record<LangCode, number> = { ur: 55, de: 120, en: 120 };
+
+/**
+ * Words a speaker can take a breath before, for the languages whose first chunk is short:
+ * Urdu sets far fewer commas than it has clauses, so the punctuation alone seldom offers a
+ * place to cut within the first 55 characters.
+ */
+const BREATH_WORDS: Partial<Record<LangCode, ReadonlySet<string>>> = {
+  ur: new Set('اور لیکن مگر کہ جو جس جن تاکہ کیونکہ جب جبکہ تو پھر یا بلکہ اگر چونکہ'.split(' ')),
+};
+
+/** Where to cut `text` just before its last breath word at or before `limit` (not before `floor`), or -1. */
+function breathCut(text: string, lang: LangCode, limit: number, floor: number): number {
+  const words = BREATH_WORDS[lang];
+  if (!words) return -1;
+  for (let i = Math.min(limit, text.length) - 1; i > floor; i--) {
+    if (text[i] !== ' ') continue;
+    const word = /^[\p{L}\p{M}]+/u.exec(text.slice(i + 1))?.[0] ?? '';
+    if (words.has(word)) return i;
+  }
+  return -1;
+}
 
 /**
  * Split text into chunks that are synthesized as separate audio files, so the first
@@ -348,7 +373,7 @@ const FIRST_CHUNK_MAX_CHARS = 120;
 export function splitForSpeech(text: string, lang: LangCode, options: SplitOptions = {}): string[] {
   const maxChars = options.maxChars ?? 220;
   const minChars = Math.min(options.minChars ?? 60, maxChars);
-  const firstMax = Math.min(FIRST_CHUNK_MAX_CHARS, maxChars);
+  const firstMax = Math.min(FIRST_CHUNK_MAX_CHARS[lang], maxChars);
   const normalized = text.replace(/\s+/g, ' ').trim();
   if (!normalized) return [];
 
@@ -361,7 +386,11 @@ export function splitForSpeech(text: string, lang: LangCode, options: SplitOptio
     sentences.shift();
   }
   if (first.length > firstMax) {
-    const cut = clauseCut(first, firstMax, FIRST_CHUNK_MIN_CHARS);
+    // Where the first chunk is kept short it may also be very short: the chunk after it is
+    // synthesized at the same time, and is ready before a clause of a second has been played.
+    const floor = Math.min(FIRST_CHUNK_MIN_CHARS, Math.floor(firstMax * 0.3));
+    let cut = clauseCut(first, firstMax, floor);
+    if (cut === -1) cut = breathCut(first, lang, firstMax, floor);
     if (cut !== -1) {
       sentences.unshift(first.slice(cut).trim());
       first = first.slice(0, cut).trim();

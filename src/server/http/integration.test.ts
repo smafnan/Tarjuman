@@ -21,6 +21,7 @@ import {
   encodeBinaryFrame,
   pcm16ToBytes,
   PROTOCOL_VERSION,
+  type LiveSpeechHeader,
   type ServerInfo,
   type ServerMessage,
   type SpeechChunkHeader,
@@ -73,6 +74,8 @@ interface Call {
   socket: WebSocket;
   messages: ServerMessage[];
   speech: SpeechChunkHeader[];
+  /** Pieces of the live voice, with the number of samples each one carried. */
+  liveSpeech: { header: LiveSpeechHeader; samples: number }[];
   closed: Promise<number>;
   send(message: unknown): void;
   of<T extends ServerMessage['type']>(type: T): Extract<ServerMessage, { type: T }>[];
@@ -86,9 +89,13 @@ async function connect(
   sockets.push(socket);
   const messages: ServerMessage[] = [];
   const speech: SpeechChunkHeader[] = [];
+  const liveSpeech: Call['liveSpeech'] = [];
   socket.on('message', (data, isBinary) => {
-    if (isBinary) speech.push(decodeBinaryFrame(data as Buffer).header as SpeechChunkHeader);
-    else messages.push(JSON.parse((data as Buffer).toString()) as ServerMessage);
+    if (!isBinary) return void messages.push(JSON.parse((data as Buffer).toString()) as ServerMessage);
+    const frame = decodeBinaryFrame(data as Buffer);
+    const header = frame.header as SpeechChunkHeader | LiveSpeechHeader;
+    if (header.type === 'live.speech') liveSpeech.push({ header, samples: frame.payload.byteLength / 2 });
+    else speech.push(header);
   });
   const closed = new Promise<number>((resolve) => socket.on('close', (code) => resolve(code)));
   await new Promise<void>((resolve, reject) => {
@@ -99,6 +106,7 @@ async function connect(
     socket,
     messages,
     speech,
+    liveSpeech,
     closed,
     send: (message) => socket.send(JSON.stringify(message)),
     of: (type) => messages.filter((m): m is Extract<ServerMessage, { type: typeof type }> => m.type === type),
@@ -168,6 +176,148 @@ describe('server over a real socket', () => {
       ['spoken1', 'ur', true],
     ]);
     expect(call.speech[0]?.mime).toBe('audio/wav');
+  });
+
+  it('interprets live: the voice and the words while somebody speaks, and no second voice afterwards', async () => {
+    const server = await start();
+    const call = await connect(server.ws);
+    expect(call.of('session.ready')[0]?.info.live).toEqual({
+      available: true,
+      label: 'Mock live interpreter (offline tone)',
+    });
+
+    // The incoming channel is live by default.
+    call.send({ type: 'live.open', channel: 'incoming' });
+    await waitFor(() => call.of('live.state').some((m) => m.state === 'ready'), 'the live engine');
+    expect(call.of('live.state').map((m) => [m.channel, m.state])).toEqual([
+      ['incoming', 'connecting'],
+      ['incoming', 'ready'],
+    ]);
+
+    // Three seconds of speech, a tenth of a second at a time, then the utterance itself.
+    const piece = pcm16ToBytes(tonePcm(0.1));
+    for (let i = 0; i < 30; i++) {
+      call.socket.send(
+        encodeBinaryFrame(
+          { type: 'live.audio', channel: 'incoming', sampleRate: 16_000, speech: true },
+          piece,
+        ),
+      );
+    }
+    call.socket.send(
+      encodeBinaryFrame(
+        {
+          type: 'utterance.audio',
+          id: 'live1',
+          channel: 'incoming',
+          sampleRate: 16_000,
+          durationMs: 3_000,
+          endedAt: Date.now(),
+          forcedSplit: false,
+          playbackLagMs: 0,
+        },
+        pcm16ToBytes(tonePcm(3)),
+      ),
+    );
+    await waitFor(() => call.of('utterance.done').some((m) => m.id === 'live1'), 'the utterance to finish');
+
+    // The live voice: a gapless run of numbered pieces of PCM for the channel.
+    expect(call.liveSpeech.length).toBeGreaterThanOrEqual(10);
+    expect(call.liveSpeech.map((piece) => piece.header.seq)).toEqual(
+      call.liveSpeech.map((_, index) => index),
+    );
+    expect(call.liveSpeech[0]).toEqual({
+      header: { type: 'live.speech', channel: 'incoming', sampleRate: 24_000, seq: 0 },
+      samples: 6_000,
+    });
+    // Its running words, for both lines under the pipeline.
+    const captions = call.of('live.caption');
+    expect(captions.map((m) => [m.channel, m.kind])).toEqual([
+      ['incoming', 'source'],
+      ['incoming', 'target'],
+    ]);
+    expect(captions[0]?.text).toMatch(/^\[live\] heard German/);
+    expect(captions[1]?.text).toMatch(/^\[live\] Urdu/);
+
+    // The pipeline wrote the conversation and left the speaking to the live engine.
+    expect(call.of('utterance.transcript').map((m) => m.id)).toEqual(['live1']);
+    expect(call.of('utterance.translation').map((m) => m.id)).toEqual(['live1']);
+    expect(call.of('utterance.done')[0]).toMatchObject({ id: 'live1', spokenBy: 'live' });
+    expect(call.speech).toEqual([]);
+
+    call.send({ type: 'live.close', channel: 'incoming' });
+    await waitFor(() => call.of('live.state').at(-1)?.state === 'off', 'the live engine to close');
+  });
+
+  it('leaves a sentence-by-sentence channel alone, and refuses malformed live audio without ending the call', async () => {
+    const server = await start();
+    const call = await connect(server.ws);
+
+    // The outgoing channel is interpreted sentence by sentence by default.
+    call.send({ type: 'live.open', channel: 'outgoing' });
+    await waitFor(() => call.of('live.state').length === 1, 'the answer');
+    expect(call.of('live.state')[0]).toEqual({ type: 'live.state', channel: 'outgoing', state: 'off' });
+
+    const live = { type: 'live.audio', channel: 'incoming', sampleRate: 16_000, speech: true } as const;
+    call.socket.send(encodeBinaryFrame(live, new Uint8Array(3)));
+    call.socket.send(encodeBinaryFrame(live, new Uint8Array(40_000)));
+    call.socket.send(encodeBinaryFrame({ ...live, sampleRate: 8_000 }, new Uint8Array(320)));
+    await waitFor(() => call.of('error').length === 3, 'three protocol errors');
+    expect(call.of('error').map((m) => [m.code, m.fatal])).toEqual([
+      ['protocol', false],
+      ['protocol', false],
+      ['protocol', false],
+    ]);
+    expect(call.of('error')[0]?.message).toMatch(/even number of bytes/);
+    expect(call.of('error')[1]?.message).toMatch(/at most 1000 ms/);
+
+    // Audio for a channel that was never opened is dropped quietly.
+    call.socket.send(encodeBinaryFrame(live, pcm16ToBytes(tonePcm(0.1))));
+    call.send({ type: 'ping', t: 7 });
+    await waitFor(() => call.of('pong').length === 1, 'pong');
+    expect(call.liveSpeech).toEqual([]);
+    expect(call.of('error')).toHaveLength(3);
+  });
+
+  it('speaks every sentence itself when the live engine is switched off on the server', async () => {
+    const server = await start({ LIVE_ENGINE: 'off' });
+    const call = await connect(server.ws);
+    expect(call.of('session.ready')[0]?.info.live).toMatchObject({ available: false, label: null });
+
+    call.send({ type: 'live.open', channel: 'incoming' });
+    await waitFor(() => call.of('live.state').length === 1, 'the answer');
+    expect(call.of('live.state')[0]).toMatchObject({ channel: 'incoming', state: 'unavailable' });
+    expect(call.of('live.state')[0]?.detail).toMatch(/LIVE_ENGINE=off/);
+
+    const piece = pcm16ToBytes(tonePcm(0.1));
+    for (let i = 0; i < 10; i++) {
+      call.socket.send(
+        encodeBinaryFrame(
+          { type: 'live.audio', channel: 'incoming', sampleRate: 16_000, speech: true },
+          piece,
+        ),
+      );
+    }
+    call.socket.send(
+      encodeBinaryFrame(
+        {
+          type: 'utterance.audio',
+          id: 'plain1',
+          channel: 'incoming',
+          sampleRate: 16_000,
+          durationMs: 3_000,
+          endedAt: Date.now(),
+          forcedSplit: false,
+          playbackLagMs: 0,
+        },
+        pcm16ToBytes(tonePcm(3)),
+      ),
+    );
+    await waitFor(() => call.of('utterance.done').some((m) => m.id === 'plain1'), 'the utterance to finish');
+    expect(call.of('utterance.done')[0]?.spokenBy).toBeUndefined();
+    expect(call.speech.map((header) => header.id)).toContain('plain1');
+    expect(call.liveSpeech).toEqual([]);
+    expect(call.of('live.caption')).toEqual([]);
   });
 
   it('answers pings and insists on session.start first', async () => {

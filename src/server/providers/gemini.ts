@@ -355,14 +355,17 @@ export class GeminiAudioSttProvider implements SttProvider {
         system: buildSystemPrompt(job, 'audio'),
         userParts: [
           { inlineData: { mimeType: 'audio/wav', data: toBase64(wav) } },
-          { text: buildAudioUserPrompt(job) },
+          { text: buildAudioUserPrompt(job, request.secondOpinion) },
         ],
         schema: answerJsonSchema(job, true),
         signal: request.signal,
         fetchImpl: this.options.fetchImpl,
       }),
     );
-    const answer = parseInterpreterAnswer(this.id, raw, job, { withTranscript: true });
+    const answer = parseInterpreterAnswer(this.id, raw, job, {
+      withTranscript: true,
+      transcriptFallback: request.secondOpinion,
+    });
     if (answer.skip) return { text: '' };
     // A good transcript is worth keeping when the translation that came with it is not:
     // the pipeline then translates it through the translation chain, which beats falling

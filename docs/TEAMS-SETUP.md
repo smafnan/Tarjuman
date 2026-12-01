@@ -8,6 +8,8 @@ Tarjuman runs next to Teams on your computer. Two things have to be connected:
 | **They speak** | the call's audio → Tarjuman | your headphones                                     |
 
 The same steps are in the app under **Setup guide**, with live checks and test buttons.
+For Zoom, Google Meet, Webex, Slack, Discord, WhatsApp and other apps see
+[CALL-APPS.md](CALL-APPS.md); this page is the detailed Teams walk-through.
 
 ![The setup guide in the app](images/setup-guide.png)
 
@@ -74,13 +76,20 @@ react while you choose it.
 
 **In Tarjuman** (_You speak_ → **Devices and voice**):
 
-- **Microphone**: your real microphone or headset.
+- **Microphone**: your real microphone or headset, chosen by name (for example "Microphone
+  (Logitech USB Headset H540)"), not "System default". When the cable becomes the default
+  input, "System default" turns into the cable and Tarjuman hears its own translation.
 - **Translated voice goes to**: the cable's playback end, i.e. _CABLE Input_, _BlackHole 2ch_
   or _Tarjuman-Mic_. A green "virtual cable" badge appears. As long as it is not a cable,
   _You speak_ says that Teams only hears the translation through a virtual cable, with a
   button that selects the cable once one is installed.
 
-**In Teams** → _Settings and more (…)_ → _Settings_ → _Devices_:
+**In Teams** → _Settings and more (…)_ → _Settings_ → _Devices_. Teams in the browser has
+its own microphone setting, separate from the desktop app's: set the cable in the Teams tab
+you use (and allow the microphone for teams.microsoft.com in Chrome's site controls), even if
+the desktop app is already set up.
+
+The rule: Tarjuman plays into _CABLE Input_, Teams listens to _CABLE Output_.
 
 - **Microphone**: the cable's recording end, i.e. _CABLE Output_, _BlackHole 2ch_ or
   _Tarjuman-Mic-Source_.
@@ -188,6 +197,8 @@ the tab), and choose _Allow while visiting the site_ when Chrome asks about the 
 
 | Symptom                                                         | Cause and fix                                                                                                                                                                                                          |
 | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tarjuman hears the call in Chrome, but the others hear nothing  | Teams in the browser has its own microphone setting. Choose _CABLE Output_ in the Teams tab and allow the microphone for the site in Chrome.                                                                           |
+| Tarjuman hears its own translation instead of the others        | Tarjuman's microphone is "System default", which became the cable. Choose your real microphone by name under _You speak_ → Devices and voice.                                                                          |
 | The Teams microphone level does not move during the test phrase | "Translated voice goes to" is not the cable, or the Teams microphone is not the cable's other end. On Windows the pair is _CABLE Input_ (Tarjuman) ↔ _CABLE Output_ (Teams).                                           |
 | The others hear a chopped or robotic voice                      | Teams noise suppression or voice isolation. Set them to Low/Off as above.                                                                                                                                              |
 | The others hear the translation twice or with echo              | Your real microphone is still selected in Teams, or you use loudspeakers. Select the cable in Teams and wear headphones.                                                                                               |

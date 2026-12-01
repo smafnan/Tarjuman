@@ -16,6 +16,7 @@ import {
 } from '../state/store';
 import type { AppController, TranscriptEntry } from '../state/types';
 import { installStandInController } from './controller';
+import { pairOf, pairPatch, swappedPair } from './lib/languages';
 
 /**
  * Demo mode (`?demo=1`): the interface filled with realistic sample data and an offline
@@ -56,6 +57,7 @@ const SERVER: ServerInfo = {
   protocol: 1,
   keysWritable: true,
   authRequired: false,
+  live: { available: true, label: 'Google · gemini-3.5-live-translate-preview' },
   providers: {
     stt: [
       provider('stt', 0, 'gemini-audio', 'Google · gemini-3.5-flash-lite (audio)', 'ready'),
@@ -134,6 +136,7 @@ function entry(index: number, fields: Partial<TranscriptEntry>): TranscriptEntry
     providers: { stt: 'gemini-audio', mt: 'gemini-audio', tts: 'edge' },
     dropReason: null,
     error: null,
+    spokenBy: null,
     ...fields,
   };
 }
@@ -141,6 +144,7 @@ function entry(index: number, fields: Partial<TranscriptEntry>): TranscriptEntry
 const TRANSCRIPT: TranscriptEntry[] = [
   entry(1, {
     channel: 'incoming',
+    spokenBy: 'live',
     sourceText: 'Guten Morgen zusammen. Können wir mit dem Stand des aktuellen Sprints anfangen?',
     translations: {
       ur: 'سب کو صبح بخیر۔ کیا ہم موجودہ اسپرنٹ کی صورتحال سے شروع کر سکتے ہیں؟',
@@ -149,6 +153,7 @@ const TRANSCRIPT: TranscriptEntry[] = [
     latencyMs: 2100,
   }),
   entry(2, {
+    spokenBy: 'sentence',
     sourceText: 'جی بالکل۔ ہم نے اس ہفتے payment module کا کام مکمل کر لیا ہے اور testing جاری ہے۔',
     translations: {
       de: 'Ja, natürlich. Wir haben diese Woche die Arbeit am Zahlungsmodul abgeschlossen, und die Tests laufen.',
@@ -158,6 +163,8 @@ const TRANSCRIPT: TranscriptEntry[] = [
   }),
   entry(3, {
     channel: 'incoming',
+    // Live did not cover this one: the sentence voice spoke it, and its delay is counted.
+    spokenBy: 'sentence',
     sourceText: 'Sehr gut. Gibt es noch offene Fehler, die das Release am Freitag gefährden könnten?',
     translations: {
       ur: 'بہت خوب۔ کیا کوئی ایسی خرابیاں باقی ہیں جو جمعے کی ریلیز کو خطرے میں ڈال سکتی ہیں؟',
@@ -166,6 +173,7 @@ const TRANSCRIPT: TranscriptEntry[] = [
     latencyMs: 1800,
   }),
   entry(4, {
+    spokenBy: 'sentence',
     sourceText: 'دو چھوٹے bugs باقی ہیں، لیکن وہ کل تک ٹھیک ہو جائیں گے۔',
     translations: {
       de: 'Es sind noch zwei kleine Fehler offen, aber sie werden bis morgen behoben sein.',
@@ -182,6 +190,7 @@ const TRANSCRIPT: TranscriptEntry[] = [
   }),
   entry(6, {
     typed: true,
+    spokenBy: 'sentence',
     sourceText: 'کیا ہم ریلیز کے بعد ایک مختصر میٹنگ رکھ سکتے ہیں؟',
     translations: {
       de: 'Können wir nach dem Release ein kurzes Meeting ansetzen?',
@@ -202,6 +211,7 @@ const TRANSCRIPT: TranscriptEntry[] = [
   entry(8, {
     channel: 'incoming',
     status: 'speaking',
+    spokenBy: 'live',
     sourceText: 'Dann sehen wir uns am Montag um zehn Uhr. Vielen Dank für die gute Arbeit.',
     translations: {
       ur: 'تو پھر ہم پیر کو دس بجے ملتے ہیں۔ اچھے کام کے لیے بہت شکریہ۔',
@@ -408,7 +418,11 @@ function standIn(): AppController {
       useAppStore.setState((state) => ({
         settings: sanitizeLocalSettings(mergeDeep(state.settings, patch)),
       })),
-    swapLanguages: nothing,
+    swapLanguages: () =>
+      useAppStore.setState((state) => {
+        const patch = pairPatch(state.settings.session, swappedPair(pairOf(state.settings.session)));
+        return patch ? { settings: sanitizeLocalSettings(mergeDeep(state.settings, patch)) } : {};
+      }),
     unlockDeviceLabels: later,
     refreshDevices: later,
     flushPlayback: nothing,
@@ -434,7 +448,11 @@ function standIn(): AppController {
   };
 }
 
-/** Extra demo states for looking at them: `?demo=1&state=blocked`, `state=toasts` or `state=idle`. */
+/**
+ * Extra demo states for looking at them: `?demo=1&state=blocked`, `state=toasts`, `state=idle`,
+ * `state=livedown` (live asked for and not running), `state=nolive` (the server has no live
+ * model) or `state=warning` (a problem with the capture that the user can fix).
+ */
 function demoScenario(): string | null {
   return new URLSearchParams(globalThis.location?.search ?? '').get('state');
 }
@@ -444,13 +462,35 @@ export function loadDemo(): void {
   const scenario = demoScenario();
   // Before the call: nothing captured yet, nothing said.
   const idle = scenario === 'idle';
+  // The defaults (sentence for your side, live for theirs), unless the state is about live.
+  const bothLive = scenario === 'livedown' || scenario === 'nolive';
+  const server: ServerInfo =
+    scenario === 'nolive'
+      ? {
+          ...SERVER,
+          live: {
+            available: false,
+            label: null,
+            detail: 'GEMINI_API_KEY is not set, and the live model needs it.',
+          },
+        }
+      : SERVER;
   useAppStore.setState((state) => ({
     settings: sanitizeLocalSettings(
-      mergeDeep(state.settings, { outgoing: { sinkId: 'cable-in' }, incoming: { sinkId: 'headset-out' } }),
+      mergeDeep(state.settings, {
+        outgoing: { sinkId: 'cable-in' },
+        incoming: { sinkId: 'headset-out' },
+        session: {
+          channels: {
+            outgoing: { sourceLang: 'ur', targetLang: 'de', engine: bothLive ? 'live' : 'sentence' },
+            incoming: { sourceLang: 'de', targetLang: 'ur', engine: 'live' },
+          },
+        },
+      }),
     ),
     connection: 'connected',
-    server: SERVER,
-    providers: SERVER.providers,
+    server,
+    providers: server.providers,
     channels: idle
       ? { outgoing: initialChannelRuntime(), incoming: initialChannelRuntime() }
       : {
@@ -463,6 +503,15 @@ export function loadDemo(): void {
             pending: 1,
             sinkLabel: 'CABLE Input (VB-Audio Virtual Cable)',
             outputBlocked: scenario === 'blocked',
+            ...(scenario === 'livedown'
+              ? { live: 'connecting' as const }
+              : scenario === 'nolive'
+                ? { live: 'off' as const }
+                : {}),
+            captureWarning:
+              scenario === 'warning'
+                ? 'This microphone is the virtual cable: the other side would hear only silence. Choose your headset.'
+                : null,
           },
           incoming: {
             ...initialChannelRuntime(),
@@ -472,6 +521,21 @@ export function loadDemo(): void {
             playing: true,
             queueMs: 3400,
             sinkLabel: 'Headphones (Jabra Evolve2 65)',
+            ...(scenario === 'livedown'
+              ? {
+                  live: 'unavailable' as const,
+                  liveNote: 'The live model stopped answering.',
+                }
+              : scenario === 'nolive'
+                ? { live: 'off' as const }
+                : {
+                    live: 'ready' as const,
+                    liveSource:
+                      'Dann sehen wir uns am Montag um zehn Uhr. Vielen Dank für die gute Arbeit, wir hatten viel zu tun diese Woche und wollen am Montag mit dem Release weitermachen, und',
+                    liveTarget:
+                      'تو پھر ہم پیر کو دس بجے ملتے ہیں۔ اچھے کام کے لیے بہت شکریہ، اس ہفتے ہمارے پاس بہت کام تھا اور ہم پیر کو ریلیز کے ساتھ آگے بڑھنا چاہتے ہیں، اور',
+                    liveLagMs: 3100,
+                  }),
           },
         },
     transcript: idle ? [] : TRANSCRIPT,

@@ -4,6 +4,7 @@ import type { LangCode } from '../shared/languages';
 import {
   PROTOCOL_VERSION,
   UTTERANCE_SAMPLE_RATE,
+  type LiveInfo,
   type ProviderKind,
   type ProviderStatus,
   type ServerInfo,
@@ -11,17 +12,26 @@ import {
 } from '../shared/protocol';
 import type { AppConfig } from './config';
 import { KeyStore, type KeyDefinition } from './keys';
-import type { PipelineChains } from './pipeline/session';
+import type { PipelineChains, RecognizerRoles } from './pipeline/session';
 import { FallbackChain } from './providers/chain';
 import { GeminiAudioSttProvider, GeminiMtProvider, GemmaMtProvider } from './providers/gemini';
-import { MockMtProvider, MockSttProvider, MockTtsProvider } from './providers/mock';
+import { GeminiLiveProvider } from './providers/live/geminiLive';
+import { MockLiveProvider, MockMtProvider, MockSttProvider, MockTtsProvider } from './providers/mock';
 import { MyMemoryProvider } from './providers/mt/myMemory';
 import { OpenAiCompatMtProvider } from './providers/mt/openaiCompat';
 import { createHttpClient, proxyUrl, type HttpClient } from './providers/net';
 import { GroqWhisperProvider } from './providers/stt/groqWhisper';
 import { AzureTtsProvider } from './providers/tts/azure';
 import { EdgeTtsProvider } from './providers/tts/edge';
-import type { AnyProvider, MtProvider, ProviderBase, SttProvider, TtsProvider } from './providers/types';
+import { GeminiTtsProvider } from './providers/tts/geminiTts';
+import type {
+  AnyProvider,
+  LiveProvider,
+  MtProvider,
+  ProviderBase,
+  SttProvider,
+  TtsProvider,
+} from './providers/types';
 import { checkRecognition, notSetUpReason } from './speechCheck';
 
 /**
@@ -46,7 +56,8 @@ export const KEY_DEFINITIONS: KeyDefinition[] = [
     name: 'GEMINI_API_KEY',
     label: 'Google AI Studio (Gemini)',
     description:
-      'Most accurate Urdu: hears the audio and translates in one step. Enough by itself to understand speech. Free tier, no credit card. ' +
+      'Most accurate Urdu: hears the audio and translates in one step. Enough by itself to understand speech. ' +
+      'Also the key of the live engine, which interprets while the speaker is still talking. Free tier, no credit card. ' +
       "Note: Google's terms require its paid tier for applications offered to users in the EEA, the UK and Switzerland; check them before relying on the free tier there.",
     signupUrl: 'https://aistudio.google.com/apikey',
     recommended: true,
@@ -82,6 +93,7 @@ const DEFAULTS = {
   gemmaModels: ['gemma-4-31b-it', 'gemma-4-26b-a4b-it', 'gemma-3-27b-it'],
   groqSttModels: ['whisper-large-v3', 'whisper-large-v3-turbo'],
   groqMtModels: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'],
+  geminiTtsModel: 'gemini-3.8-flash-lite-tts',
 };
 
 /** Id of the recognizer that hears the audio and translates in the same call. */
@@ -98,8 +110,19 @@ const ONE_CALL_TRANSLATOR = 'gemini-flash-lite';
  */
 const MULTIMODAL_FIRST: ReadonlySet<LangCode> = new Set(['ur']);
 
-/** Start a second recognizer alongside the first when it has not answered after this long. */
-const STT_HEDGE_MS = 2_500;
+/**
+ * Of the pure recognizers, the one whose model id contains this is the quickest (0.4 s against
+ * 0.7 s) and writes the second opinion; the other is the more exact and is tried first.
+ */
+const QUICK_RECOGNIZER = 'turbo';
+
+/**
+ * Start a second recognizer alongside the first when it has not answered after this long.
+ * Whisper on Groq answers in 0.4 to 0.7 s, and in 1.1 s for one request in ten.
+ */
+const STT_HEDGE_MS = 1_500;
+/** The multimodal recognizer takes about 1.8 s for a transcript alone: it is given that. */
+const MULTIMODAL_HEDGE_MS = 2_500;
 /**
  * The recognizer that also translates replaces two requests, and for Urdu its transcript is
  * the better one by far. Starting Whisper next to it too early throws that answer away for a
@@ -167,9 +190,12 @@ function buildProviders(
     ),
   ];
 
+  // In the order of what was measured on the same sentences (chrF++ over all six directions,
+  // median time): Gemini Flash-Lite 60 in 0.8 s, gpt-oss-120b 58 in 0.7 s, qwen 57 in 0.4 s,
+  // gpt-oss-20b 57 in 0.6 s. Gemma comes after them: it did not answer within 15 s when tried,
+  // and a translator that hangs must not be the first one to step in.
   const mt: MtProvider[] = [
     new GeminiMtProvider({ getKey: geminiKey, models: geminiModels, ...net }),
-    new GemmaMtProvider({ getKey: geminiKey, models: gemmaModels, ...net }),
     ...groqMtModels.map(
       (model) =>
         new OpenAiCompatMtProvider({
@@ -186,6 +212,7 @@ function buildProviders(
           ...net,
         }),
     ),
+    new GemmaMtProvider({ getKey: geminiKey, models: gemmaModels, ...net }),
     new OpenAiCompatMtProvider({
       id: 'custom',
       vendor: 'Custom endpoint',
@@ -209,9 +236,46 @@ function buildProviders(
     }),
     // Node's WebSocket client does not pick up a proxy from the environment by itself.
     new EdgeTtsProvider({ proxyUrl: proxyUrl(env.https_proxy?.trim() || env.HTTPS_PROXY?.trim() || '') }),
+    // Last: three requests a minute on the free tier. It speaks the sentences the others fail on.
+    new GeminiTtsProvider({
+      getKey: geminiKey,
+      model: env.GEMINI_TTS_MODEL?.trim() || DEFAULTS.geminiTtsModel,
+      ...net,
+    }),
   ];
 
   return { stt, mt, tts };
+}
+
+/**
+ * The live engine's model, or undefined when this server never interprets live.
+ * `LIVE_ENGINE=off` holds for the offline fake as well, so that the sentence-by-sentence
+ * behaviour can be tried without it.
+ */
+function buildLive(keys: KeyStore, env: NodeJS.ProcessEnv, config: AppConfig): LiveProvider | undefined {
+  if (!config.live.enabled) return undefined;
+  if (config.mock) return new MockLiveProvider();
+  return new GeminiLiveProvider({
+    getKey: () => keys.get('GEMINI_API_KEY'),
+    model: config.live.model,
+    // Node's WebSocket client does not pick up a proxy from the environment by itself.
+    proxyUrl: proxyUrl(env.https_proxy?.trim() || env.HTTPS_PROXY?.trim() || ''),
+  });
+}
+
+const SENTENCE_MEANWHILE = 'Each sentence is interpreted once it has ended.';
+const LIVE_SWITCHED_OFF = `Live interpreting is switched off on this server (LIVE_ENGINE=off). ${SENTENCE_MEANWHILE}`;
+const LIVE_NEEDS_KEY =
+  'Live interpreting needs a Google AI Studio key (GEMINI_API_KEY, free): add it under Settings → API keys ' +
+  `or in the .env file. Until then: ${SENTENCE_MEANWHILE.toLowerCase()}`;
+
+/** The outcome of opening one session with the live model and closing it again. */
+export interface LiveCheck {
+  /** Name of the live model, or null when there is none. */
+  label: string | null;
+  outcome: 'ok' | 'failed' | 'skipped';
+  ms: number;
+  detail: string;
 }
 
 export interface ProviderSelection<P> {
@@ -256,6 +320,8 @@ export interface Services {
   diagnose(): Promise<DiagnosticsReport>;
   /** Have every recognizer write down `pcm`, the speech check's sentence in `lang` (see speechCheck.ts). */
   checkSpeech(lang: LangCode, pcm: Int16Array): Promise<SpeechCheckReport>;
+  /** Open a session with the live model and close it again. Sends no audio, so it costs nothing. */
+  checkLive(): Promise<LiveCheck>;
 }
 
 /** A short burst of harmonics: enough for a recognizer to accept the request, without real speech. */
@@ -381,6 +447,44 @@ export async function createServices(
   const stt = chain('stt', providers.stt, 'STT_PROVIDERS');
   const mt = chain('mt', providers.mt, 'MT_PROVIDERS');
   const tts = chain('tts', providers.tts, 'TTS_PROVIDERS');
+  const live = buildLive(keys, env, config);
+  const liveNote = live ? LIVE_NEEDS_KEY : LIVE_SWITCHED_OFF;
+  const liveInfo = (): LiveInfo => {
+    if (!live) return { available: false, label: null, detail: liveNote };
+    if (!live.isConfigured()) return { available: false, label: live.label, detail: liveNote };
+    return { available: true, label: live.label };
+  };
+
+  const checkLive = async (): Promise<LiveCheck> => {
+    if (!live) return { label: null, outcome: 'skipped', ms: 0, detail: 'switched off (LIVE_ENGINE=off)' };
+    const base = { label: live.label };
+    if (!live.isConfigured())
+      return { ...base, outcome: 'skipped', ms: 0, detail: 'GEMINI_API_KEY is not set' };
+    const signal = AbortSignal.timeout(DIAGNOSTIC_TIMEOUT_MS);
+    const startedAt = Date.now();
+    try {
+      const session = await live.open(
+        { sourceLang: 'de', targetLang: 'ur', signal },
+        {
+          onAudio: () => undefined,
+          onSourceText: () => undefined,
+          onTargetText: () => undefined,
+          onClosing: () => undefined,
+          onClose: () => undefined,
+        },
+      );
+      const ms = Date.now() - startedAt;
+      session.close();
+      return { ...base, outcome: 'ok', ms, detail: 'session opened and closed; no audio was sent' };
+    } catch (error) {
+      const detail = signal.aborted
+        ? 'no answer within 15 s'
+        : error instanceof Error
+          ? error.message
+          : String(error);
+      return { ...base, outcome: 'failed', ms: Date.now() - startedAt, detail };
+    }
+  };
 
   // An explicit STT_PROVIDERS order is taken literally; otherwise prefer per language. The rule
   // is "multimodal first or last", not a list of ids, so it survives a change of Whisper models.
@@ -391,14 +495,27 @@ export async function createServices(
     return multimodal === MULTIMODAL_FIRST.has(lang) ? 0 : 1;
   };
 
+  // Whisper on Groq is quick and has the larger quota: it may start before an utterance is
+  // known to be over, and for the languages the multimodal recognizer is tried first for, it
+  // writes that one a second opinion (the quick model first). An explicit STT_PROVIDERS order
+  // is taken literally there too: nobody is asked for a second opinion.
+  const recognizers: RecognizerRoles = {
+    ahead: (provider) => provider.id !== ONE_CALL_RECOGNIZER,
+    opinionRank: (provider) => (provider.id.includes(QUICK_RECOGNIZER) ? 0 : 1),
+    wantsSecondOpinion: (lang) => !explicitSttOrder && MULTIMODAL_FIRST.has(lang),
+    takesSecondOpinion: (provider) => provider.id === ONE_CALL_RECOGNIZER,
+  };
+
   // A recognizer that also translates would bypass the translation chain. With an explicit
   // MT_PROVIDERS list that is only acceptable when the list includes the same model.
   const mtList = config.mock ? undefined : config.providerOrder.mt;
   const recognizerMayTranslate = !mtList?.length || mtList.includes(ONE_CALL_TRANSLATOR);
-  const sttHedgeMs = (provider: SttProvider, audioMs: number): number =>
-    recognizerMayTranslate && provider.id === ONE_CALL_RECOGNIZER
+  const sttHedgeMs = (provider: SttProvider, audioMs: number): number => {
+    if (provider.id !== ONE_CALL_RECOGNIZER) return STT_HEDGE_MS;
+    return recognizerMayTranslate
       ? ONE_CALL_HEDGE_MS + Math.round(audioMs * ONE_CALL_HEDGE_PER_AUDIO_MS)
-      : STT_HEDGE_MS;
+      : MULTIMODAL_HEDGE_MS;
+  };
 
   // New keys deserve a fresh start: forget "key rejected" states and cooldowns.
   keys.onChange(() => {
@@ -420,7 +537,7 @@ export async function createServices(
   return {
     config,
     keys,
-    chains: { stt, mt, tts, sttRank, recognizerMayTranslate, sttHedgeMs },
+    chains: { stt, mt, tts, sttRank, recognizerMayTranslate, sttHedgeMs, recognizers, live, liveNote },
     // Read when asked: a problem with the key file can also turn up later, when a key is saved.
     get warnings() {
       return [...warnings, ...keys.problems];
@@ -432,6 +549,7 @@ export async function createServices(
       version: pkg.version,
       protocol: PROTOCOL_VERSION,
       providers: providerStatus(),
+      live: liveInfo(),
       voices: voices(),
       keysWritable: config.keysWritable,
       authRequired: Boolean(config.accessToken),
@@ -461,5 +579,6 @@ export async function createServices(
       return diagnosing;
     },
     checkSpeech: (lang, pcm) => checkRecognition(stt.providers, lang, pcm),
+    checkLive,
   };
 }

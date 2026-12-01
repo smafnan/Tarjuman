@@ -10,6 +10,7 @@ import type { DiagnosticsReport, KeysResponse, SpeechCheckReport } from '../../.
 import type { LangCode } from '../../../shared/languages';
 import type {
   DropReason,
+  LiveState,
   ProviderKind,
   ProviderStatus,
   ServerInfo,
@@ -32,6 +33,25 @@ export type MicMode = 'auto' | 'push-to-talk';
 export type IncomingSourceKind = 'display' | 'device';
 
 export type VadSensitivity = 'low' | 'normal' | 'high';
+
+/**
+ * The calling apps the setup guide knows by name. Every one of them works the same way (the
+ * translated voice goes in through a virtual microphone, the call's sound is captured), but
+ * the settings have other names and other places in each, and that is where people get lost.
+ */
+export const CALL_APPS = [
+  'teams-web',
+  'teams-desktop',
+  'meet',
+  'zoom-desktop',
+  'zoom-web',
+  'webex',
+  'slack',
+  'discord',
+  'whatsapp',
+  'other',
+] as const;
+export type CallApp = (typeof CALL_APPS)[number];
 
 export interface OutgoingLocalSettings {
   /** Microphone device id, '' = system default. */
@@ -90,6 +110,8 @@ export interface LocalSettings {
   pauseMs: number;
   /** Use the browser's built-in voice when the server cannot synthesize speech. */
   browserTtsFallback: boolean;
+  /** The calling app the setup guide gives its steps for. */
+  callApp: CallApp;
   ui: UiSettings;
 }
 
@@ -136,7 +158,34 @@ export interface ChannelRuntime {
    * `AppController.resumeAudio()`, called from a click, tries again.
    */
   outputBlocked: boolean;
+  /**
+   * What the live engine is doing for this channel: `off` in sentence mode and while capture
+   * is stopped, `ready` while speech is interpreted as it is spoken.
+   */
+  live: LiveState;
+  /**
+   * Why this channel is interpreted sentence by sentence although live was chosen, in words
+   * for the user; null when there is nothing to say.
+   */
+  liveNote: string | null;
+  /** The live engine's running words: the end of what it hears ... */
+  liveSource: string;
+  /** ... and the end of what it is saying. Both are short (see `MAX_LIVE_CAPTION_CHARS`). */
+  liveTarget: string;
+  /**
+   * For the speech most recently interpreted live: how long after the speaker began the
+   * translated voice began. Null until known.
+   */
+  liveLagMs: number | null;
+  /**
+   * Something about what is being captured that will go wrong and that the user can fix (the
+   * microphone turned out to be the virtual cable, ...); null when all is well.
+   */
+  captureWarning: string | null;
 }
+
+/** How much of the live engine's running words a channel keeps: about two lines. */
+export const MAX_LIVE_CAPTION_CHARS = 220;
 
 export type EntryStatus = 'transcribing' | 'translating' | 'speaking' | 'done' | 'dropped' | 'error';
 
@@ -162,6 +211,11 @@ export interface TranscriptEntry {
   dropReason: DropReason | null;
   /** Human-readable problem for `error` status, or a non-fatal note (e.g. voice unavailable). */
   error: string | null;
+  /**
+   * Whose voice spoke the translation: the live engine's while it was being said, or the
+   * sentence pipeline's afterwards. Null when it was not (or not yet) spoken.
+   */
+  spokenBy: 'live' | 'sentence' | null;
 }
 
 export interface AudioDevice {

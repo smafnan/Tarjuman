@@ -80,20 +80,22 @@ test('settings: keys, diagnostics and language pair', async ({ page }) => {
   await dialog.getByLabel('They speak').selectOption('en');
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
-  await expect(page.getByText('Urdu ⇄ English')).toBeVisible();
+  // The pair shows in the top bar's two menus and on both sides of the console.
+  await expect(page.getByRole('button', { name: 'I speak: Urdu' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'They speak: English' })).toBeVisible();
   await expect(page.getByText('Urdu → English')).toBeVisible();
   await expect(page.getByText('English → Urdu')).toBeVisible();
 
   // The choice survives a reload.
   await page.reload();
-  await expect(page.getByText('Urdu ⇄ English')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'They speak: English' })).toBeVisible();
   expect(problems).toEqual([]);
 });
 
 test('setup guide opens and reflects device state', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Setup guide', exact: true }).click();
-  const guide = page.getByRole('dialog', { name: 'Use Tarjuman in a Teams call' });
+  const guide = page.getByRole('dialog', { name: 'Use Tarjuman in a call' });
   await expect(guide.getByRole('heading', { name: /Install a virtual audio cable/ })).toBeVisible();
   await expect(guide.getByRole('heading', { name: /Start interpreting/ })).toBeVisible();
 });

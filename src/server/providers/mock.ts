@@ -1,15 +1,20 @@
 import { LANGUAGES, type LangCode } from '../../shared/languages';
 import { pcm16ToWav, type VoiceInfo } from '../../shared/protocol';
-import type {
-  MtProvider,
-  MtRequest,
-  MtResult,
-  SttProvider,
-  SttRequest,
-  SttResult,
-  TtsProvider,
-  TtsRequest,
-  TtsResult,
+import {
+  ProviderError,
+  type LiveEvents,
+  type LiveProvider,
+  type LiveRequest,
+  type LiveSession,
+  type MtProvider,
+  type MtRequest,
+  type MtResult,
+  type SttProvider,
+  type SttRequest,
+  type SttResult,
+  type TtsProvider,
+  type TtsRequest,
+  type TtsResult,
 } from './types';
 
 /**
@@ -164,5 +169,117 @@ export class MockTtsProvider implements TtsProvider {
       mime: 'audio/wav',
       voice: `mock-${request.lang}`,
     };
+  }
+}
+
+const LIVE_OUTPUT_RATE = 24_000;
+const LIVE_CHUNK_MS = 250;
+/** How much of a stretch of sound it hears before it starts to "speak". */
+const LIVE_LEAD_MS = 500;
+/** Input below this (RMS, full scale = 1) is silence to it ... */
+const LIVE_QUIET_RMS = 0.005;
+/** ... and this much silence in a row ends the stretch. */
+const LIVE_QUIET_MS = 600;
+
+function rms(pcm: Int16Array): number {
+  let sum = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const sample = (pcm[i] ?? 0) / 32768;
+    sum += sample * sample;
+  }
+  return pcm.length === 0 ? 0 : Math.sqrt(sum / pcm.length);
+}
+
+/**
+ * "Interprets" live: answers the audio it is sent with a continuous stream of its own, a
+ * quiet tone while somebody is speaking and silence otherwise, and reports placeholder words
+ * once per stretch of speech (in the script of each language, as a real model would).
+ *
+ * It has no clock of its own: every piece of output is the answer to a piece of input, so
+ * what it does depends on what it was sent and on nothing else.
+ */
+export class MockLiveProvider implements LiveProvider {
+  readonly id = 'mock-live';
+  readonly label = 'Mock live interpreter (offline tone)';
+  readonly requiresKey = false;
+  readonly inputSampleRate = 16_000;
+  readonly timeoutMs = 5_000;
+
+  isConfigured(): boolean {
+    return true;
+  }
+
+  supports(sourceLang: LangCode, targetLang: LangCode): boolean {
+    return sourceLang !== targetLang;
+  }
+
+  open(request: LiveRequest, events: LiveEvents): Promise<LiveSession> {
+    if (request.signal.aborted) {
+      return Promise.reject(new ProviderError(this.id, 'aborted', 'request aborted'));
+    }
+    const chunkSamples = (LIVE_OUTPUT_RATE * LIVE_CHUNK_MS) / 1000;
+    let closed = false;
+    /** Inside a stretch of sound, and how much of it has been heard. */
+    let hearing = false;
+    let stretchMs = 0;
+    let quietMs = 0;
+    let announced = false;
+    /** Input received that has not been answered with output yet. */
+    let owedMs = 0;
+    /** Position in the tone, so that consecutive chunks join without a click. */
+    let tonePosition = 0;
+
+    const chunk = (voiced: boolean): Int16Array => {
+      const pcm = new Int16Array(chunkSamples);
+      if (!voiced) return pcm;
+      for (let i = 0; i < chunkSamples; i++) {
+        pcm[i] = Math.round(
+          Math.sin((2 * Math.PI * 440 * (tonePosition + i)) / LIVE_OUTPUT_RATE) * 0.1 * 32767,
+        );
+      }
+      tonePosition += chunkSamples;
+      return pcm;
+    };
+
+    const session: LiveSession = {
+      send: (pcm) => {
+        if (closed || pcm.length === 0) return;
+        const ms = (pcm.length / this.inputSampleRate) * 1000;
+        if (rms(pcm) < LIVE_QUIET_RMS) {
+          quietMs += ms;
+          if (quietMs >= LIVE_QUIET_MS) hearing = false;
+        } else {
+          quietMs = 0;
+          if (!hearing) {
+            hearing = true;
+            stretchMs = 0;
+            announced = false;
+          }
+        }
+        if (hearing) stretchMs += ms;
+
+        owedMs += ms;
+        while (owedMs >= LIVE_CHUNK_MS && !closed) {
+          owedMs -= LIVE_CHUNK_MS;
+          const voiced = hearing && stretchMs > LIVE_LEAD_MS;
+          if (voiced && !announced) {
+            announced = true;
+            const source = LANGUAGES[request.sourceLang];
+            const target = LANGUAGES[request.targetLang];
+            events.onSourceText(`[live] heard ${source.name}: ${SAMPLE_SENTENCES[source.code][0] ?? ''} `);
+            events.onAudio(chunk(true), LIVE_OUTPUT_RATE);
+            events.onTargetText(`[live] ${target.name}: ${SAMPLE_SENTENCES[target.code][0] ?? ''} `);
+          } else {
+            events.onAudio(chunk(voiced), LIVE_OUTPUT_RATE);
+          }
+        }
+      },
+      close: () => {
+        if (closed) return;
+        closed = true;
+        queueMicrotask(() => events.onClose(undefined));
+      },
+    };
+    return Promise.resolve(session);
   }
 }

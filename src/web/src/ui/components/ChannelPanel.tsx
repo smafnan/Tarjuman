@@ -1,18 +1,22 @@
 import { Mic, MonitorSpeaker, SlidersHorizontal, Square, TriangleAlert, Volume2 } from 'lucide-react';
-import { useMemo, type ReactNode } from 'react';
+import { useId, useMemo, useRef, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { LANGUAGES } from '../../../../shared/languages';
-import { SPEECH_RATE_MAX, SPEECH_RATE_MIN, type ChannelId } from '../../../../shared/settings';
+import { LANGUAGES, type LangCode } from '../../../../shared/languages';
+import { SPEECH_RATE_MAX, SPEECH_RATE_MIN, type ChannelId, type Engine } from '../../../../shared/settings';
 import { useAppStore } from '../../state/store';
 import { controller } from '../controller';
+import { useEndAnchor } from '../hooks/useEndAnchor';
+import { callAppInfo } from '../lib/callApps';
 import { CHANNEL_COPY, sessionChannelPatch } from '../lib/channels';
 import { cx } from '../lib/cx';
 import { deviceOptions } from '../lib/devices';
+import { engineLine, engineStatus, ENGINE_LABEL, type EngineSituation } from '../lib/engine';
 import { formatPercent, formatRate, formatSeconds } from '../lib/format';
 import { createHoldKey } from '../lib/pushToTalk';
 import { SelectField, Segmented, Slider, Spinner, Switch } from './controls';
 import { Dialog } from './Dialog';
+import { LangText } from './LangText';
 
 /**
  * More queued speech than one ordinary sentence means the interpreter has fallen behind;
@@ -46,6 +50,19 @@ function Lamp({ channel }: { channel: ChannelId }) {
   return <span className={`lamp lamp--${state}`} aria-hidden="true" />;
 }
 
+/** What the words about a side's engine are made from, read from the store. */
+function useEngineSituation(channel: ChannelId): EngineSituation {
+  const engine = useAppStore((state) => state.settings.session.channels[channel].engine);
+  const server = useAppStore((state) => state.server?.live ?? null);
+  const runtime = useAppStore(
+    useShallow((state) => {
+      const c = state.channels[channel];
+      return { live: c.live, liveNote: c.liveNote, capturing: c.capture === 'capturing' };
+    }),
+  );
+  return { channel, engine, server, ...runtime };
+}
+
 function CaptureStatus({ channel }: { channel: ChannelId }) {
   const runtime = useAppStore(
     useShallow((state) => {
@@ -57,9 +74,12 @@ function CaptureStatus({ channel }: { channel: ChannelId }) {
         speaking: c.speaking,
         gated: c.gated,
         pttHeld: c.pttHeld,
+        warning: c.captureWarning,
+        note: c.liveNote,
       };
     }),
   );
+  const mode = engineStatus(useEngineSituation(channel));
   const pushToTalk = useAppStore(
     (state) => channel === 'outgoing' && state.settings.outgoing.micMode === 'push-to-talk',
   );
@@ -67,6 +87,15 @@ function CaptureStatus({ channel }: { channel: ChannelId }) {
   if (runtime.captureError) return <p className="status status--error">{runtime.captureError}</p>;
   if (runtime.capture === 'starting') return <p className="status">Starting…</p>;
   if (runtime.capture !== 'capturing') return <p className="status">{CHANNEL_COPY[channel].idle}</p>;
+  // Something the user can fix before it goes wrong outranks the ordinary states.
+  if (runtime.warning) {
+    return (
+      <p className="status status--warn">
+        <TriangleAlert size={13} aria-hidden="true" />
+        <span>{runtime.warning}</span>
+      </p>
+    );
+  }
   if (pushToTalk) {
     return runtime.pttHeld ? (
       <p className="status status--live">Listening…</p>
@@ -78,7 +107,9 @@ function CaptureStatus({ channel }: { channel: ChannelId }) {
   if (runtime.gated) return <p className="status">Paused while the translation plays</p>;
   if (runtime.speaking) return <p className="status status--live">Speaking…</p>;
   return (
-    <p className="status" title={runtime.sourceLabel ?? undefined}>
+    <p className="status" title={runtime.note ?? runtime.sourceLabel ?? undefined}>
+      {mode ? <span className="status__mode">{mode}</span> : null}
+      {mode ? ' · ' : null}
       {runtime.sourceLabel ?? 'Listening'}
     </p>
   );
@@ -154,6 +185,7 @@ function RoutingNote({ channel, onOpenGuide }: { channel: ChannelId; onOpenGuide
   const sinkOk = useAppStore((state) => state.channels[channel].sinkOk);
   const devices = useAppStore((state) => state.devices);
   const sinkId = useAppStore((state) => state.settings.outgoing.sinkId);
+  const callApp = useAppStore((state) => state.settings.callApp);
 
   if (!sinkOk) {
     return (
@@ -171,7 +203,8 @@ function RoutingNote({ channel, onOpenGuide }: { channel: ChannelId; onOpenGuide
     <p className="module__note">
       <TriangleAlert size={14} aria-hidden="true" />
       <span>
-        Teams only hears the translation through a virtual cable.{' '}
+        {callApp === 'other' ? 'The call' : callAppInfo(callApp).name} only hears the translation through a
+        virtual cable.{' '}
         {cable ? (
           <button
             type="button"
@@ -414,6 +447,85 @@ function IncomingControls() {
   );
 }
 
+/** One of the two running lines: the end of the words, in their language's own face. */
+function LiveLine({ label, lang, text }: { label: string; lang: LangCode; text: string }) {
+  const view = useRef<HTMLSpanElement>(null);
+  const dir = LANGUAGES[lang].dir;
+  useEndAnchor(view, text, dir);
+  return (
+    <div className="liveline">
+      <span className="liveline__label">{label}</span>
+      <span className="liveline__view" ref={view} dir={dir}>
+        <LangText lang={lang} className="liveline__text">
+          {text}
+        </LangText>
+      </span>
+    </div>
+  );
+}
+
+/**
+ * What the live model hears and what it is saying, as two quiet lines under the engine switch.
+ * They keep their place while words come in: the room is always there, the text only
+ * changes, and the beginning of a long line is what leaves, never its end.
+ */
+function LiveLines({ channel }: { channel: ChannelId }) {
+  const engine = useAppStore((state) => state.settings.session.channels[channel].engine);
+  const langs = useAppStore(
+    useShallow((state) => ({
+      source: state.settings.session.channels[channel].sourceLang,
+      target: state.settings.session.channels[channel].targetLang,
+    })),
+  );
+  const words = useAppStore(
+    useShallow((state) => ({
+      source: state.channels[channel].liveSource,
+      target: state.channels[channel].liveTarget,
+      ready: state.channels[channel].live === 'ready',
+    })),
+  );
+  if (engine !== 'live') return null;
+  return (
+    <div
+      className={cx('livelines', !words.ready && 'is-quiet')}
+      role="group"
+      aria-label="What the live voice hears and says"
+    >
+      <LiveLine label="Hears" lang={langs.source} text={words.source} />
+      <LiveLine label="Says" lang={langs.target} text={words.target} />
+    </div>
+  );
+}
+
+/**
+ * Live or sentence by sentence for one side, with one line on what that does. The line is
+ * also where the reason shows when live was chosen and cannot run.
+ */
+function EngineSwitch({ channel }: { channel: ChannelId }) {
+  const situation = useEngineSituation(channel);
+  const noteId = useId();
+  const line = engineLine(situation);
+  return (
+    <div className="engine">
+      <Segmented<Engine>
+        className="engine__switch"
+        label={`${CHANNEL_COPY[channel].title}: how it is interpreted`}
+        hideLabel
+        value={situation.engine}
+        options={[
+          { value: 'live', label: ENGINE_LABEL.live },
+          { value: 'sentence', label: ENGINE_LABEL.sentence },
+        ]}
+        onChange={(engine) => controller().updateSettings(sessionChannelPatch(channel, { engine }))}
+        describedBy={noteId}
+      />
+      <p id={noteId} className={cx('engine__line', line.tone === 'warn' && 'is-warn')}>
+        {line.text}
+      </p>
+    </div>
+  );
+}
+
 function useFlow(channel: ChannelId): string {
   const flow = useAppStore(
     useShallow((state) => {
@@ -567,6 +679,8 @@ export function ChannelPanel({ channel, onOpenDevices, onOpenGuide }: ChannelPan
       </div>
 
       <div className="module__extras">
+        <EngineSwitch channel={channel} />
+        <LiveLines channel={channel} />
         {pushToTalk && live ? <HoldToTalk /> : null}
         <RoutingNote channel={channel} onOpenGuide={onOpenGuide} />
       </div>

@@ -20,6 +20,7 @@ function entry(fields: Partial<TranscriptEntry>): TranscriptEntry {
     providers: {},
     dropReason: null,
     error: null,
+    spokenBy: null,
     ...fields,
   };
 }

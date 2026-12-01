@@ -175,7 +175,15 @@ const Entry = memo(function Entry({ entry, columns, armed }: EntryProps) {
             <Volume2 size={13} aria-label="Speaking" className="entry__speaking" />
           ) : null}
         </span>
-        {entry.latencyMs !== null ? (
+        {entry.spokenBy === 'live' ? (
+          // Spoken while it was being said: there is no wait after the sentence to measure.
+          <span
+            className="entry__latency entry__latency--live"
+            title="Spoken by the live voice while it was being said"
+          >
+            Live
+          </span>
+        ) : entry.latencyMs !== null ? (
           <span
             className={cx('entry__latency', entry.latencyMs > SLOW_LATENCY_MS && 'is-slow')}
             title="Time from the end of the sentence until the translated voice started"

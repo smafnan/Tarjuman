@@ -9,8 +9,9 @@ import { createServices } from '../src/server/services';
 /**
  * `npm run doctor` — checks the setup from the command line: which keys are present,
  * and whether every provider actually answers. Sends one small real request per
- * configured provider. Exit code 0 when speech recognition, translation and voice each
- * have at least one working provider.
+ * configured provider, and opens (and closes) one session with the live model. Exit code 0
+ * when speech recognition, translation and voice each have at least one working provider;
+ * the live engine is an extra, and the app works without it.
  *
  *   npm run doctor            human-readable report
  *   npm run doctor -- --json  the raw report
@@ -67,9 +68,10 @@ async function main(): Promise<number> {
     console.log(dim('\nTesting providers (one small request each)…'));
   }
 
-  const report = await services.diagnose();
+  // Next to each other: the live model is a connection of its own.
+  const [report, live] = await Promise.all([services.diagnose(), services.checkLive()]);
   if (json) {
-    console.log(JSON.stringify(report, null, 2));
+    console.log(JSON.stringify({ ...report, live }, null, 2));
   }
 
   const kinds: ProviderKind[] = ['stt', 'mt', 'tts'];
@@ -92,6 +94,18 @@ async function main(): Promise<number> {
   }
 
   if (!json) {
+    console.log(bold('\nLive'));
+    const name = live.label ?? 'Live engine';
+    const time = live.outcome === 'skipped' ? '' : `${String(live.ms).padStart(5)} ms  `;
+    console.log(`  ${MARK[live.outcome]}  ${name}  ${dim(time)}${live.detail}`);
+    if (live.outcome !== 'ok') {
+      console.log(
+        dim(
+          '  Without the live engine every sentence is interpreted once it has ended, as selected by "Sentence" in the app.',
+        ),
+      );
+    }
+
     if (report.results.some((result) => result.kind === 'stt' && works(result))) {
       console.log(
         dim(

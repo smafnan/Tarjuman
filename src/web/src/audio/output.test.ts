@@ -4,6 +4,8 @@ import {
   env,
   FakeAudioContext,
   fakeStream,
+  LIVE_VOICE_RATE,
+  livePcm,
   microtasks,
   testAudio,
   uninstallBrowser,
@@ -24,13 +26,21 @@ function setup() {
   const states: OutputState[] = [];
   const blocked: boolean[] = [];
   const starts: { id: string; at: number }[] = [];
+  const streamStarts: number[] = [];
   const bus = new OutputBus({
     onState: (state) => states.push(state),
     onBlocked: (value) => blocked.push(value),
     onUtteranceStart: (id, at) => starts.push({ id, at }),
+    onStreamStart: (at) => streamStarts.push(at),
   });
-  return { bus, states, blocked, starts };
+  return { bus, states, blocked, starts, streamStarts };
 }
+
+/** What the bus schedules the live voice ahead of the clock when it starts. */
+const STREAM_LEAD = 0.1;
+/** A piece of the live voice as the model sends it, and one in which it says nothing. */
+const voice = (seconds = 0.25) => livePcm(seconds);
+const hush = (seconds = 0.25) => livePcm(seconds, 0);
 
 /** Longer than a resume() that does not answer is waited for (2 s). */
 const GIVEN_UP_MS = 2_100;
@@ -664,5 +674,253 @@ describe('OutputBus: skip to live', () => {
     await tick();
     expect(starts.map((start) => start.id)).toEqual(['a', 'a']);
     expect(context.sources[1]!.startedAt).toBeCloseTo(context.currentTime + LEAD, 6);
+  });
+});
+
+describe('OutputBus: the live voice, a stream of raw audio', () => {
+  it('plays the pieces one after the other without a gap, a tenth of a second ahead of the clock', async () => {
+    const { bus, context } = await unlocked();
+    context.advance(3);
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    bus.streamPcm(voice(0.5), LIVE_VOICE_RATE);
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await microtasks();
+    const [first, second, third] = context.pieces;
+    expect(first!.startedAt).toBeCloseTo(3 + STREAM_LEAD, 6);
+    expect(second!.startedAt).toBeCloseTo(first!.endsAt, 6);
+    expect(third!.startedAt).toBeCloseTo(second!.endsAt, 6);
+    // At the stream's own rate, whole, and as loud as it was sent.
+    expect(first!.buffer!.sampleRate).toBe(LIVE_VOICE_RATE);
+    expect(first!.duration).toBeCloseTo(0.25, 6);
+    expect(second!.duration).toBeCloseTo(0.5, 6);
+    expect(first!.peak).toBeCloseTo(0.25, 3);
+    // Nothing of it went to the decoder.
+    expect(context.sources).toHaveLength(0);
+  });
+
+  it('starts ahead of the clock again when the next piece comes after the last one has ended', async () => {
+    const { bus, context } = await unlocked();
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await microtasks();
+    // The next piece is late: the network held it back.
+    context.advance(0.5);
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await microtasks();
+    expect(context.pieces[1]!.startedAt).toBeCloseTo(0.5 + STREAM_LEAD, 6);
+  });
+
+  it('counts as playing from the first audible piece until that has left the device', async () => {
+    const { bus, context, states } = await unlocked();
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await microtasks();
+    expect(bus.playing).toBe(true);
+    expect(states.at(-1)).toEqual({ playing: true, queueMs: 350 });
+
+    context.advance(context.pieces[0]!.endsAt);
+    // No timer fires here: the moment has to be found by the audio clock alone.
+    let heldMs = 0;
+    while (states.at(-1)!.playing && heldMs < 2_000) {
+      context.advance(0.01);
+      heldMs += 10;
+    }
+    // The output latency of the fake device.
+    expect(heldMs).toBeGreaterThanOrEqual(40);
+    expect(heldMs).toBeLessThanOrEqual(50);
+    expect(states.at(-1)).toEqual({ playing: false, queueMs: 0 });
+  });
+
+  it('does not count the silence between two sentences as speech', async () => {
+    const { bus, context, states } = await unlocked();
+    // The pieces arrive as the model sends them: a quarter of a second each, one every quarter.
+    const arrive = async (pcm: Int16Array) => {
+      bus.streamPcm(pcm, LIVE_VOICE_RATE);
+      await microtasks();
+      context.advance(0.25);
+    };
+    await arrive(hush());
+    await arrive(hush());
+    // Played for its length, so that a pause stays as long as it was, but nothing is "playing".
+    expect(context.pieces).toHaveLength(2);
+    expect(bus.playing).toBe(false);
+    expect(bus.queueMs).toBe(0);
+    expect(states.every((state) => !state.playing)).toBe(true);
+
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await microtasks();
+    const spoken = context.pieces[2]!;
+    expect(spoken.startedAt).toBeCloseTo(STREAM_LEAD + 0.5, 6);
+    expect(bus.playing).toBe(true);
+    context.advance(0.2);
+    bus.streamPcm(hush(), LIVE_VOICE_RATE);
+    await microtasks();
+    expect(context.pieces).toHaveLength(4);
+    // The queue ends with the voice, not with the silence after it.
+    expect(bus.queueMs).toBe(Math.round((spoken.endsAt - context.currentTime) * 1000));
+
+    // The echo guard hears the end when the voice has left the device, although silence is
+    // still being played.
+    context.advance(spoken.endsAt - context.currentTime);
+    expect(states.at(-1)!.playing).toBe(true);
+    let heldMs = 0;
+    while (states.at(-1)!.playing && heldMs < 2_000) {
+      context.advance(0.01);
+      heldMs += 10;
+    }
+    expect(heldMs).toBeLessThanOrEqual(50);
+    expect(context.streaming.length).toBeGreaterThan(0);
+  });
+
+  it('judges a piece by its level: a whisper of noise is not a voice', async () => {
+    const { bus } = await unlocked();
+    bus.streamPcm(livePcm(0.25, 0.008), LIVE_VOICE_RATE);
+    await microtasks();
+    expect(bus.playing).toBe(false);
+    bus.streamPcm(livePcm(0.25, 0.012), LIVE_VOICE_RATE);
+    await microtasks();
+    expect(bus.playing).toBe(true);
+  });
+
+  it('says when the voice starts after it had been quiet, and when that will be heard', async () => {
+    const { bus, context, streamStarts } = await unlocked();
+    bus.streamPcm(hush(), LIVE_VOICE_RATE);
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    const scheduledAt = Date.now();
+    await microtasks();
+    // Once for the sentence, not once per piece: after the silence, the lead and the device's latency.
+    expect(streamStarts).toHaveLength(1);
+    expect(streamStarts[0]! - scheduledAt).toBeCloseTo((STREAM_LEAD + 0.25 + 0.04) * 1000, 3);
+
+    // The next sentence follows after a pause.
+    context.advance(0.5);
+    bus.streamPcm(hush(), LIVE_VOICE_RATE);
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await microtasks();
+    expect(streamStarts).toHaveLength(2);
+    const fromNow = context.pieces[4]!.startedAt! - context.currentTime;
+    expect(streamStarts[1]! - scheduledAt).toBeCloseTo((fromNow + 0.04) * 1000, 3);
+  });
+
+  it('does not take a piece that arrived a moment late for a new start', async () => {
+    const { bus, context, streamStarts } = await unlocked();
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await microtasks();
+    context.advance(0.3);
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await microtasks();
+    // It starts 50 ms after the first one ended: a hiccup, not a pause.
+    expect(context.pieces[1]!.startedAt! - context.pieces[0]!.endsAt).toBeCloseTo(0.05, 6);
+    expect(streamStarts).toHaveLength(1);
+  });
+
+  it('stops and forgets the stream with "skip to live"', async () => {
+    const { bus, context, states } = await unlocked();
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    bus.streamPcm(hush(), LIVE_VOICE_RATE);
+    await microtasks();
+    // A piece that has arrived but is not scheduled yet goes as well.
+    bus.streamPcm(voice(1), LIVE_VOICE_RATE);
+    bus.flush();
+    await microtasks();
+    expect(context.pieces).toHaveLength(2);
+    expect(context.pieces.every((piece) => piece.stopped)).toBe(true);
+    expect(states.at(-1)).toEqual({ playing: false, queueMs: 0 });
+
+    // What the model says from now on starts ahead of the clock, not behind what was dropped.
+    context.advance(0.2);
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await microtasks();
+    expect(context.pieces[2]!.startedAt).toBeCloseTo(0.2 + STREAM_LEAD, 6);
+    expect(bus.playing).toBe(true);
+  });
+
+  it('lets a sentence wait for the live voice, and the live voice for a sentence', async () => {
+    const { bus, context } = await unlocked();
+    bus.streamPcm(voice(1), LIVE_VOICE_RATE);
+    await microtasks();
+    bus.enqueue(chunk('a', 0, 1));
+    await tick();
+    const sentence = context.sources[0]!;
+    expect(sentence.startedAt).toBeCloseTo(context.pieces[0]!.endsAt + 0.3, 6);
+
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await microtasks();
+    expect(context.pieces[1]!.startedAt).toBeCloseTo(sentence.endsAt + 0.22, 6);
+    // One queue for the listener: its length is all of it.
+    expect(bus.queueMs).toBe(Math.round(context.pieces[1]!.endsAt * 1000));
+  });
+
+  it('leaves the pauses out while the voice is running late', async () => {
+    const { bus, context } = await unlocked();
+    // A second of voice arrives at once after the network had stalled.
+    for (let i = 0; i < 4; i++) bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    bus.streamPcm(hush(), LIVE_VOICE_RATE);
+    bus.streamPcm(hush(), LIVE_VOICE_RATE);
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await microtasks();
+    expect(context.pieces).toHaveLength(5);
+    expect(context.pieces[4]!.startedAt).toBeCloseTo(context.pieces[3]!.endsAt, 6);
+
+    // Back in step with the clock, a pause is a pause again.
+    context.advance(context.pieces[4]!.endsAt - 0.1);
+    bus.streamPcm(hush(), LIVE_VOICE_RATE);
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await microtasks();
+    expect(context.pieces).toHaveLength(7);
+    expect(context.pieces[6]!.startedAt! - context.pieces[4]!.endsAt).toBeCloseTo(0.25, 6);
+  });
+
+  it('builds the audio graph for the first piece when nothing was played before', async () => {
+    const { bus } = setup();
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await tick();
+    expect(FakeAudioContext.instances[0]!.streaming).toHaveLength(1);
+    expect(bus.playing).toBe(true);
+  });
+
+  it('plays what arrives during a device switch, on the new device', async () => {
+    const { bus, context } = await unlocked();
+    const switching = bus.setSink('phones-id');
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await tick();
+    await switching;
+    expect(context.sinkId).toBe('phones-id');
+    expect(context.streaming).toHaveLength(1);
+  });
+
+  it('gives the stream up with the device, and drops what arrives while nothing can be heard', async () => {
+    const { bus, context, blocked, states } = await unlocked();
+    bus.streamPcm(voice(4), LIVE_VOICE_RATE);
+    await tick();
+    expect(bus.playing).toBe(true);
+
+    context.fail('ignores');
+    await tick(600);
+    expect(blocked).toEqual([true]);
+    expect(context.streaming).toHaveLength(0);
+    expect(states.at(-1)).toEqual({ playing: false, queueMs: 0 });
+
+    for (let i = 0; i < 40; i++) bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await tick(600);
+    expect(context.pieces).toHaveLength(1);
+    expect(bus.queueMs).toBe(0);
+
+    // The device is back: the voice goes on from what is said now.
+    context.revive();
+    await bus.unlock();
+    bus.streamPcm(voice(), LIVE_VOICE_RATE);
+    await tick();
+    expect(context.streaming).toHaveLength(1);
+    expect(context.streaming[0]!.startedAt).toBeCloseTo(context.currentTime + STREAM_LEAD, 6);
+  });
+
+  it('ignores a piece without samples', async () => {
+    const { bus, context } = await unlocked();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    bus.streamPcm(new Int16Array(0), LIVE_VOICE_RATE);
+    bus.streamPcm(voice(), 0);
+    await microtasks();
+    expect(context.pieces).toHaveLength(0);
+    expect(warn).not.toHaveBeenCalled();
   });
 });

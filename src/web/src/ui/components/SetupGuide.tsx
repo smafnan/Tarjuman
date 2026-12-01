@@ -1,12 +1,14 @@
-import { BookOpen, RefreshCw } from 'lucide-react';
+import { BookOpen, RefreshCw, TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
+import { CALL_APPS, type CallApp } from '../../state/types';
 import { useAppStore } from '../../state/store';
 import { controller } from '../controller';
+import { callAppInfo, CALL_APP_INFO, hearingRoutes } from '../lib/callApps';
 import { cx } from '../lib/cx';
 import { deviceOptions } from '../lib/devices';
-import { SelectField } from './controls';
+import { Segmented, SelectField } from './controls';
 import { Dialog } from './Dialog';
 
 function Step({ title, done, children }: { title: string; done?: boolean; children: ReactNode }) {
@@ -22,7 +24,7 @@ function Step({ title, done, children }: { title: string; done?: boolean; childr
   );
 }
 
-/** Step-by-step wiring of Tarjuman into a Microsoft Teams call, with live checks. */
+/** Step-by-step wiring of Tarjuman into a call, written for the app the call is in, with live checks. */
 export function SetupGuide({
   open,
   onClose,
@@ -34,34 +36,56 @@ export function SetupGuide({
 }) {
   const devices = useAppStore((state) => state.devices);
   const sinkId = useAppStore((state) => state.settings.outgoing.sinkId);
+  const micDeviceId = useAppStore((state) => state.settings.outgoing.micDeviceId);
+  const callApp = useAppStore((state) => state.settings.callApp);
   const captures = useAppStore(
     useShallow((state) => ({
       outgoing: state.channels.outgoing.capture,
       incoming: state.channels.incoming.capture,
     })),
   );
+  const captureWarning = useAppStore((state) => state.channels.outgoing.captureWarning);
+
+  const app = callAppInfo(callApp);
+  const routes = hearingRoutes(app);
+  const hasTab = routes.includes('tab');
+  const hasDesktop = routes.includes('screen-or-cable');
 
   const virtualOutputs = devices.outputs.filter((device) => device.virtual);
   const firstVirtual = virtualOutputs[0];
   const sinkIsVirtual = virtualOutputs.some((device) => device.deviceId === sinkId);
+  const realMics = devices.inputs.filter((device) => !device.virtual);
+  const micIsReal = micDeviceId !== '' && realMics.some((device) => device.deviceId === micDeviceId);
 
   return (
     <Dialog
       open={open}
       onClose={onClose}
-      title="Use Tarjuman in a Teams call"
+      title="Use Tarjuman in a call"
       icon={<BookOpen size={18} aria-hidden="true" />}
       overlay={overlay}
     >
+      <div className="guide-apps">
+        <Segmented<CallApp>
+          label="Which app is the call in?"
+          value={callApp}
+          options={CALL_APPS.map((id) => ({ value: id, label: CALL_APP_INFO[id].name }))}
+          onChange={(next) => controller().updateSettings({ callApp: next })}
+        />
+        <p className="muted small">{app.quirk}</p>
+      </div>
+
       <ol className="steps">
         <Step title="Install a virtual audio cable" done={virtualOutputs.length > 0}>
           <p className="muted">
-            A virtual cable is a pretend sound device: what Tarjuman plays into it, Teams hears as a
-            microphone.
+            A virtual cable is a pretend sound device with two ends: what Tarjuman plays into one end,{' '}
+            {app.name} hears as a microphone at the other.
           </p>
           <ul>
             <li>
-              <strong>Windows:</strong> VB-CABLE from vb-audio.com/Cable. Restart the computer afterwards.
+              <strong>Windows:</strong> VB-CABLE from vb-audio.com/Cable. Restart the computer afterwards. Its
+              two ends are called "CABLE Input" (where Tarjuman plays) and "CABLE Output" (what the app
+              listens to).
             </li>
             <li>
               <strong>macOS:</strong> BlackHole 2ch (<span className="kbd">brew install blackhole-2ch</span>).
@@ -71,6 +95,9 @@ export function SetupGuide({
               documentation).
             </li>
           </ul>
+          <p className="muted small">
+            Never make the cable the Windows default output: all sound of the computer would vanish into it.
+          </p>
           <div className="step__actions">
             <span className={virtualOutputs.length > 0 ? 'outcome--ok' : 'muted'}>
               {!devices.labelsAvailable
@@ -99,7 +126,26 @@ export function SetupGuide({
           </div>
         </Step>
 
-        <Step title="Send your translated voice into Teams" done={sinkIsVirtual}>
+        <Step title={`Send your translated voice into ${app.name}`} done={sinkIsVirtual && micIsReal}>
+          {captureWarning ? (
+            <div className="guide-warning" role="alert">
+              <TriangleAlert size={16} aria-hidden="true" />
+              <p>{captureWarning}</p>
+            </div>
+          ) : null}
+
+          <h4 className="guide-side">In Tarjuman</h4>
+          <SelectField
+            label="Your microphone"
+            value={micDeviceId}
+            options={deviceOptions(devices.inputs, micDeviceId, 'Microphone')}
+            onChange={(next) => controller().updateSettings({ outgoing: { micDeviceId: next } })}
+            note={
+              micDeviceId === ''
+                ? 'Choose your real microphone by name, not "System default": the default can turn into the cable.'
+                : undefined
+            }
+          />
           <SelectField
             label="Translated voice goes to"
             value={sinkId}
@@ -118,17 +164,33 @@ export function SetupGuide({
               </button>
             </div>
           ) : null}
-          <p className="muted">In Teams, open Settings → Devices and set:</p>
+
+          <h4 className="guide-side">In {app.name}</h4>
+          <p className="muted">{app.devicePath}. Set:</p>
           <ul>
             <li>
-              <strong>Microphone:</strong> the other end of the cable — "CABLE Output" on Windows, "BlackHole
+              <strong>Microphone:</strong> the cable's recording end, "CABLE Output" on Windows, "BlackHole
               2ch" on macOS.
             </li>
-            <li>
-              <strong>Noise suppression:</strong> Low or Off, and turn Voice isolation off. Otherwise Teams
-              may cut the synthetic voice.
-            </li>
+            {app.processing.map((item) => (
+              <li key={item.name}>
+                <strong>{item.name}:</strong> {item.setTo}.
+              </li>
+            ))}
           </ul>
+          {!app.confirmed ? (
+            <p className="muted small">
+              Menu names differ between versions of {app.name}; look for the same settings under their own
+              names.
+            </p>
+          ) : null}
+          <p className="guide-rule">Tarjuman plays into CABLE Input. {app.name} listens to CABLE Output.</p>
+          {callApp === 'teams-web' ? (
+            <p className="muted small">
+              The browser asks separately for the Teams tab: allow the microphone there, and check the same
+              choice in Chrome's site controls for teams.microsoft.com.
+            </p>
+          ) : null}
           <div className="step__actions">
             {/* Direct call in the click handler: audio may only start from a user action. */}
             <button
@@ -139,29 +201,48 @@ export function SetupGuide({
               Play a test phrase
             </button>
             <span className="muted small">
-              Watch the microphone level in Teams move ("Make a test call").
+              Watch the microphone level in {app.name} move
+              {callApp === 'teams-web' || callApp === 'teams-desktop' ? ' ("Make a test call")' : ''}.
             </span>
           </div>
         </Step>
 
-        <Step title="Hear the other side in your language" done={captures.incoming === 'capturing'}>
+        <Step title={`Let Tarjuman hear ${app.name}`} done={captures.incoming === 'capturing'}>
           <p className="muted">
             Wear headphones, so the translated voice is not picked up by your microphone.
           </p>
           <ul>
-            <li>
-              <strong>Teams in a browser tab (simplest):</strong> press "Capture their audio", choose the
-              Teams tab and tick "Also share tab audio".
-            </li>
-            <li>
-              <strong>Teams desktop app on Windows:</strong> choose "Entire screen" and tick "Also share
-              system audio".
-            </li>
-            <li>
-              <strong>Any system, most reliable:</strong> set the Teams speaker to a second virtual cable and
-              select it under "Audio device" in the devices and voice of "They speak".
-            </li>
+            {hasTab ? (
+              <li>
+                <strong>
+                  {app.surface === 'browser'
+                    ? `${app.name} (in a browser tab)`
+                    : 'If the call is in a browser tab'}
+                  {app.surface === 'browser' ? ', simplest' : ''}:
+                </strong>{' '}
+                press "Capture their audio", choose the tab of the call and tick "Also share tab audio".
+              </li>
+            ) : null}
+            {hasDesktop ? (
+              <>
+                <li>
+                  <strong>
+                    {app.surface === 'either' ? 'If it is the desktop program' : 'Share the screen'}:
+                  </strong>{' '}
+                  press "Capture their audio", choose "Entire screen" and tick "Also share system audio" (the
+                  box is at the bottom of Chrome's dialog). This works on Windows, and on macOS 14.2 or newer.
+                </li>
+                <li>
+                  <strong>Most dependable:</strong> set the speaker of {app.name} to a second virtual cable
+                  and select it under "Audio device" in the devices and voice of "They speak".
+                </li>
+              </>
+            ) : null}
           </ul>
+          <p className="muted small">
+            Live mode on the listening side needs the tab, the second cable, or Windows 11 with a current
+            Chrome, which leaves Tarjuman's own voice out of the shared sound.
+          </p>
           <div className="step__actions">
             <button
               type="button"
