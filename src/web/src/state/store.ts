@@ -40,9 +40,11 @@ export const DEFAULT_LOCAL_SETTINGS: LocalSettings = {
     sourceKind: 'display',
     deviceId: '',
     sinkId: '',
-    originalGain: 0.25,
+    // The live voice runs about three seconds behind the speaker, so an unmuted call tab
+    // talks over it the whole time. Muted, the call is replayed quietly under the voice.
+    originalGain: 0.1,
     duckOriginal: true,
-    suppressLocalTabAudio: false,
+    suppressLocalTabAudio: true,
     volume: 1,
   },
   headphones: true,

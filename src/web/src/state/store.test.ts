@@ -7,6 +7,7 @@ import {
   MAX_TRANSCRIPT_ENTRIES,
   patchChannel,
   patchEntry,
+  sanitizeLocalSettings,
   tailAtWord,
   transcriptForExport,
   useAppStore,
@@ -39,6 +40,19 @@ const onScreen = () => useAppStore.getState().transcript;
 
 beforeEach(() => {
   clearTranscript();
+});
+
+describe('settings of the other side', () => {
+  it('mute the captured tab and keep the original low unless chosen otherwise', () => {
+    const fresh = sanitizeLocalSettings(undefined).incoming;
+    expect(fresh.suppressLocalTabAudio).toBe(true);
+    expect(fresh.originalGain).toBe(0.1);
+    expect(fresh.duckOriginal).toBe(true);
+
+    const saved = sanitizeLocalSettings({ incoming: { suppressLocalTabAudio: false, originalGain: 0.25 } });
+    expect(saved.incoming.suppressLocalTabAudio).toBe(false);
+    expect(saved.incoming.originalGain).toBe(0.25);
+  });
 });
 
 describe('transcript', () => {

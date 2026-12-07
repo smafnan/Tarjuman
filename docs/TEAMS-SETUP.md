@@ -126,11 +126,11 @@ Pick the option that matches how you run Teams.
 Only audio is used; nothing is recorded or sent as video. A tab contains only the other
 participants' voices, so there is no risk of Tarjuman hearing itself.
 
-You will hear the original German from the Teams tab and the Urdu voice from Tarjuman at
-the same time. Either lower the volume in Teams, or switch on _They speak → Devices and
-voice → Advanced → Mute the captured tab itself_ before capturing: the tab goes silent, and
-Tarjuman replays the original at the
-volume you set, lowered automatically while the translation is spoken.
+The captured tab goes silent (_They speak → Devices and voice → Advanced → Mute the captured
+tab itself_, on by default), and Tarjuman replays the original German quietly under the Urdu
+voice (_Original voice volume_, 10 % by default), lower still while the translation is
+spoken. You then hear the call only through Tarjuman. Switch the mute off to hear the Teams
+tab directly; it takes effect the next time you capture.
 
 ### B. Teams desktop app on Windows
 
@@ -204,7 +204,7 @@ the tab), and choose _Allow while visiting the site_ when Chrome asks about the 
 | The others hear the translation twice or with echo              | Your real microphone is still selected in Teams, or you use loudspeakers. Select the cable in Teams and wear headphones.                                                                                               |
 | "Nothing to listen to: the share did not include audio"         | The audio box in the sharing dialog was not ticked. Capture again.                                                                                                                                                     |
 | Tarjuman translates its own Urdu voice back into German         | The translated voice reaches your microphone. Wear headphones, or switch off _Settings → Audio → I am using headphones_.                                                                                               |
-| German and Urdu voices overlap                                  | Lower the Teams volume or use _Mute the captured tab itself_ (option A) or option C.                                                                                                                                   |
+| German and Urdu voices overlap                                  | Check that _Mute the captured tab itself_ is on (option A; capture again after switching it), lower _Original voice volume_, or use option C.                                                                          |
 | No device names in the lists                                    | Press _Show device names_ and allow the microphone.                                                                                                                                                                    |
 | It stops when I switch to the Teams window                      | The Tarjuman window was minimised, or the tab was discarded. Keep it open in its own window.                                                                                                                           |
 | "Translated speech cannot be played: the audio device stopped." | The device behind "Translated voice plays on" or "Translated voice goes to" was unplugged or switched off (a headset, for example). Connect it again, or choose another one, and press **Resume audio** in the banner. |
