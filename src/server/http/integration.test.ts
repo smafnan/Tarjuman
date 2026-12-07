@@ -44,11 +44,15 @@ interface Running {
 const running: Running[] = [];
 const sockets: WebSocket[] = [];
 
-async function start(env: Record<string, string> = {}, logger?: Record<string, unknown>): Promise<Running> {
+async function start(
+  env: Record<string, string> = {},
+  logger?: Record<string, unknown>,
+  onConnections?: (count: number) => void,
+): Promise<Running> {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'tarjuman-test-'));
   const fullEnv = { TARJUMAN_MOCK: '1', DATA_DIR: dataDir, ...env };
   const services = await createServices(loadConfig(fullEnv, dataDir), fullEnv);
-  const app = await buildApp(services, { logger });
+  const app = await buildApp(services, { logger, onConnections });
   await app.listen({ host: '127.0.0.1', port: 0 });
   const { port } = app.server.address() as AddressInfo;
   const server = {
@@ -121,7 +125,7 @@ async function connect(
 describe('server over a real socket', () => {
   it('serves health and server information', async () => {
     const server = await start();
-    expect(await (await fetch(`${server.http}/api/health`)).json()).toEqual({ ok: true });
+    expect(await (await fetch(`${server.http}/api/health`)).json()).toEqual({ ok: true, app: 'tarjuman' });
     const info = (await (await fetch(`${server.http}/api/info`)).json()) as ServerInfo;
     expect(info).toMatchObject({
       name: 'tarjuman',
@@ -131,6 +135,21 @@ describe('server over a real socket', () => {
     });
     expect(info.providers.stt[0]).toMatchObject({ id: 'mock-stt', state: 'ready' });
     expect(info.voices.length).toBeGreaterThan(0);
+  });
+
+  it('counts the open pages, once per page that closes', async () => {
+    const counts: number[] = [];
+    const server = await start({}, undefined, (count) => counts.push(count));
+    const first = await connect(server.ws);
+    const second = await connect(server.ws);
+    expect(counts).toEqual([1, 2]);
+
+    first.socket.close();
+    await first.closed;
+    second.socket.terminate();
+    await second.closed;
+    await waitFor(() => counts.length === 4, 'both pages closed');
+    expect(counts).toEqual([1, 2, 1, 0]);
   });
 
   it('interprets typed and spoken utterances end to end', async () => {

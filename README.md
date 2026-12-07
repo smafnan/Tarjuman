@@ -33,6 +33,32 @@ on free tiers; nothing to pay for a proof of concept.
 
 ## Quick start
 
+### Windows: one installer
+
+`Tarjuman-Setup-<version>.exe` holds everything Tarjuman needs, its own Node runtime
+included: nothing else to download, and no administrator rights. Run it, start Tarjuman
+from the Start menu or the desktop, and the app opens in your browser at
+**http://localhost:8797**. Use Chrome or Edge: they can share a tab's audio. Then continue
+with step 1 below.
+
+- When no virtual audio cable is installed, setup offers to download and install VB-CABLE
+  (made by VB-Audio, donationware, [www.vb-cable.com](https://vb-cable.com)). That step
+  asks for administrator approval, and Windows needs a restart afterwards.
+- Keys are not part of the installer: everyone adds their own free keys on the first start.
+  They are saved in `%APPDATA%\Tarjuman` and survive updates and uninstalling.
+- Tarjuman runs in the background without a window and ends by itself five minutes after
+  the last Tarjuman page closes. Starting it while it runs just opens the page.
+- Settings such as the port go in `app\.env` in the installation folder
+  (`%LOCALAPPDATA%\Programs\Tarjuman`); an update keeps that file. The log of the last start
+  is `%LOCALAPPDATA%\Tarjuman\tarjuman.log`.
+- The installer is not code-signed. Windows SmartScreen says "Windows protected your PC":
+  choose _More info_ → _Run anyway_. Some company computers do not run unsigned programs.
+
+The installer is built from this repository with `npm run package` (see
+[Development](#development)).
+
+### From the source (any system)
+
 You need [Node.js](https://nodejs.org) 22.13 or newer and Chrome (or Edge) on a computer.
 
 ```bash
@@ -325,6 +351,28 @@ in [AGENTS.md](AGENTS.md). A `Dockerfile` and `docker-compose.yml` are included 
 running the server elsewhere. An access token is then mandatory, browsers require HTTPS
 for the microphone on anything but `localhost`, and behind a reverse proxy `PUBLIC_ORIGIN`
 must be set to the address people open.
+
+### Windows installer
+
+```bash
+npm run package      # release/Tarjuman-Setup-<version>.exe
+```
+
+It needs Windows, an x64 Node 22.13 or newer (the Node that runs the command is the one the
+installer ships), [Inno Setup 6](https://jrsoftware.org/isinfo.php)
+(`winget install --id JRSoftware.InnoSetup -e --scope user`) and the Playwright browser,
+which draws the icon. The files are staged in the temporary folder, outside the repository,
+so the packaged app cannot load a package from the repository's `node_modules` by accident.
+The script refuses to build when a staged file is a settings or key file or contains one
+of this computer's keys. `--stage-only` stops before the installer; `--skip-build` uses
+the current `dist/`.
+
+The installer script is [packaging/tarjuman.iss](packaging/tarjuman.iss), and the launcher
+behind the shortcuts is [packaging/Tarjuman.cs](packaging/Tarjuman.cs). The launcher starts
+`dist/server/launcher.js` with the bundled Node and shows a message box when it fails. The
+launcher script either opens the page of a Tarjuman that already runs, or starts the
+server in the background with `--open --exit-when-idle`. `BROWSER=none` starts without
+opening a page, for tests.
 
 ### Docker
 

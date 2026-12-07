@@ -425,6 +425,27 @@ running words were on screen.
 - Behind a reverse proxy the Host header no longer identifies the site, so `PUBLIC_ORIGIN`
   names the one origin requests may come from.
 
+### The installed app on Windows (`packaging/`, `launcher.ts`, `launch.ts`)
+
+The installer (`npm run package`) ships the built app, its production packages and the Node
+that built it, and installs for one person without administrator rights. Its shortcuts run
+`Tarjuman.exe`, a small C# program compiled with the C# compiler built into Windows. It
+starts the bundled Node on `dist/server/launcher.js` without a window, and shows the
+launcher's message in a message box when it fails. It is a program of its own, not a node.exe
+patched to have no window, so the runtime keeps its publisher's signature.
+
+The launcher reads `.env` like the server, puts the keys in `%APPDATA%\Tarjuman` (an update
+or an uninstall keeps them) and asks `/api/health` whether a Tarjuman already answers on the
+port. `{ ok: true, app: 'tarjuman' }` tells it apart from another program. If one answers, it
+opens that page. Otherwise it starts the server detached and hidden with `--open
+--exit-when-idle`, logs to `%LOCALAPPDATA%\Tarjuman\tarjuman.log`, and waits until it
+answers. The server ends itself five minutes after the last page closes (`IdleExit`): with
+no window, closing the browser is how a person ends Tarjuman. The installer stops the
+server of its own installation (matched by the runtime's path, never another Node) before
+an update and an uninstall. When VB-CABLE is missing, it offers to download it from
+VB-Audio's site and run its setup, which asks for administrator approval. A silent
+installation never installs the driver.
+
 ## Decisions and their reasons
 
 | Decision                                                                       | Reason                                                                                                                                                                                                                                                                                                                                                         |

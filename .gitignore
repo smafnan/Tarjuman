@@ -13,3 +13,5 @@ playwright-report/
 *.tsbuildinfo
 # The design-review hook's working state: session ids and local paths, never shared.
 .impeccable/hook.cache.json
+# The Windows installer and its staging (npm run package).
+release/

@@ -21,6 +21,7 @@ Start with `README.md` and `docs/ARCHITECTURE.md`.
 | `src/web/src/app/`       | The controller: the only writer of the store.                                                    |
 | `src/web/src/ui/`        | React components. Read the store, call the controller, nothing else.                             |
 | `tests/e2e/`             | Playwright tests against the real server with mock providers.                                    |
+| `packaging/`             | The Windows installer script and the launcher behind its shortcuts (`npm run package`).          |
 
 ## Rules that keep it healthy
 
@@ -59,6 +60,7 @@ npm run test:e2e   # browser tests (builds first, uses mock providers); once: np
 npm run doctor     # test every configured provider with one real request
 npm run build && npm start
 npm run start:mock # the built server with offline fakes instead of providers
+npm run package    # Windows: release/Tarjuman-Setup-<version>.exe (needs Inno Setup 6)
 ```
 
 `npm run start:mock` (or `TARJUMAN_MOCK=1` in `.env`) replaces all providers with offline

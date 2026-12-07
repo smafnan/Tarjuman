@@ -42,7 +42,10 @@ export class ConnectionHub {
   private readonly sockets = new Set<WebSocket>();
   private readonly sessions = new Set<InterpreterSession>();
 
-  constructor(private readonly services: Services) {
+  constructor(
+    private readonly services: Services,
+    private readonly onCount: (count: number) => void = () => undefined,
+  ) {
     // Tell every open call when a provider goes into or comes out of cooldown.
     services.onStatusChange(() =>
       this.broadcast({ type: 'providers.status', providers: services.providerStatus() }),
@@ -102,6 +105,7 @@ export class ConnectionHub {
     }
 
     this.sockets.add(socket);
+    this.onCount(this.sockets.size);
     let started = false;
     let alive = true;
     /** Said once per stall, not once per piece of audio: the live voice sends four a second. */
@@ -221,7 +225,8 @@ export class ConnectionHub {
 
     const cleanup = () => {
       clearInterval(heartbeat);
-      this.sockets.delete(socket);
+      // 'error' and 'close' both clean up: only the first one changes the count.
+      if (this.sockets.delete(socket)) this.onCount(this.sockets.size);
       this.sessions.delete(session);
       session.close();
     };

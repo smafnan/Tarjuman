@@ -7,10 +7,12 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 
 import {
   API,
+  HEALTH_APP,
   SPEECH_CHECK_MAX_SECONDS,
   TTS_PROVIDER_HEADER,
   TTS_VOICE_HEADER,
   type ApiErrorBody,
+  type HealthResponse,
   type KeysResponse,
 } from '../../shared/api';
 import { isLangCode } from '../../shared/languages';
@@ -52,6 +54,8 @@ function sendError(reply: FastifyReply, status: number, code: string, message: s
 export interface BuildAppOptions {
   /** Fastify logger option (false in tests). */
   logger?: boolean | Record<string, unknown>;
+  /** Told the number of open pages whenever it changes. */
+  onConnections?: (count: number) => void;
 }
 
 export async function buildApp(services: Services, options: BuildAppOptions = {}): Promise<FastifyInstance> {
@@ -99,7 +103,7 @@ export async function buildApp(services: Services, options: BuildAppOptions = {}
     info: services.info(),
   });
 
-  app.get(API.health, async () => ({ ok: true }));
+  app.get(API.health, async (): Promise<HealthResponse> => ({ ok: true, app: HEALTH_APP }));
 
   app.get(API.info, { preHandler: guard }, async () => services.info());
 
@@ -206,7 +210,7 @@ export async function buildApp(services: Services, options: BuildAppOptions = {}
     }
   });
 
-  const hub = new ConnectionHub(services);
+  const hub = new ConnectionHub(services, options.onConnections);
   app.get(WS_PATH, { websocket: true }, (socket, request) => hub.handle(socket, request));
 
   // ---- the web app --------------------------------------------------------------------

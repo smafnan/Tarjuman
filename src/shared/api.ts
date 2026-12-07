@@ -1,7 +1,7 @@
 /**
  * REST API contract (everything except the live call, which runs over the WebSocket).
  *
- *   GET  /api/health        -> { ok: true }
+ *   GET  /api/health        -> HealthResponse
  *   GET  /api/info          -> ServerInfo
  *   GET  /api/keys          -> KeysResponse
  *   PUT  /api/keys          -> KeysResponse        body: KeysUpdateRequest
@@ -24,6 +24,16 @@ export const API = {
   speechCheck: '/api/diagnostics/speech',
   tts: '/api/tts',
 } as const;
+
+/**
+ * `app` tells a Tarjuman apart from another program that answers on the same port, so the
+ * installed app's launcher opens the page of a running Tarjuman instead of starting a second.
+ */
+export const HEALTH_APP = 'tarjuman';
+export interface HealthResponse {
+  ok: true;
+  app: typeof HEALTH_APP;
+}
 
 /** Response headers on POST /api/tts. */
 export const TTS_PROVIDER_HEADER = 'x-tarjuman-provider';

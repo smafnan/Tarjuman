@@ -1,34 +1,34 @@
-import { spawn } from 'node:child_process';
 import path from 'node:path';
 
 import { ConfigError, isLoopbackHost, loadConfig, PROJECT_ROOT } from './config';
 import { listenErrorMessage, loadEnvFile } from './env';
 import { buildApp } from './http/app';
+import { IDLE_EXIT_MS, IdleExit, isTarjumanAt, localPageUrl, openInBrowser } from './launch';
 import { createServices } from './services';
 
-/** `npm start -- --open`: show the app in the default browser once the server is listening. */
-function openInBrowser(url: string): void {
-  const [command, args]: [string, string[]] =
-    process.platform === 'win32'
-      ? ['cmd', ['/c', 'start', '', url]]
-      : process.platform === 'darwin'
-        ? ['open', [url]]
-        : ['xdg-open', [url]];
-  // Best effort: on a machine without a desktop there is simply nothing to open.
-  spawn(command, args, { stdio: 'ignore', detached: true })
-    .on('error', () => undefined)
-    .unref();
-}
-
+/**
+ * Flags:
+ *   --open            show the app in the default browser once the server is listening, or
+ *                     the running Tarjuman's page when one already uses the port
+ *   --exit-when-idle  end once no page has been open for a while (the installed app's launcher)
+ */
 async function main(): Promise<void> {
   // Next to package.json, not in the working directory: a shortcut starts the server elsewhere.
   const envFile = loadEnvFile(path.join(PROJECT_ROOT, '.env'));
   if (envFile.problem) console.warn(`\n${envFile.problem}\n`);
   const config = loadConfig();
   const services = await createServices(config);
+  const open = process.argv.includes('--open');
+  const pageUrl = localPageUrl(config.port, config.accessToken);
+
+  let shutdown: (reason: string) => void = () => undefined;
+  const idle = process.argv.includes('--exit-when-idle')
+    ? new IdleExit(IDLE_EXIT_MS, () => shutdown('no page open'))
+    : null;
 
   const pretty = process.stdout.isTTY && process.env.NODE_ENV !== 'production';
   const app = await buildApp(services, {
+    onConnections: (count) => idle?.update(count),
     logger: {
       level: config.logLevel,
       // Never let a key that ends up in an error object reach the log.
@@ -52,8 +52,9 @@ async function main(): Promise<void> {
     },
   });
 
-  const shutdown = (signal: string) => {
-    app.log.info({ signal }, 'shutting down');
+  shutdown = (reason: string) => {
+    idle?.stop();
+    app.log.info({ reason }, 'shutting down');
     // Open calls would otherwise keep the process alive forever.
     void app.close().finally(() => process.exit(0));
     setTimeout(() => process.exit(0), 3_000).unref();
@@ -64,6 +65,13 @@ async function main(): Promise<void> {
   try {
     await app.listen({ port: config.port, host: config.host });
   } catch (error) {
+    // Started a second time: show the Tarjuman that runs instead of failing.
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (open && code === 'EADDRINUSE' && (await isTarjumanAt(config.port))) {
+      console.log(`Tarjuman is already running: ${pageUrl}`);
+      openInBrowser(pageUrl);
+      process.exit(0);
+    }
     const message = listenErrorMessage(error, config.port);
     if (!message) throw error;
     console.error(`\n${message}\n`);
@@ -84,12 +92,12 @@ async function main(): Promise<void> {
   app.log.info(`voice:              ${ready('tts')}`);
   if (config.mock) app.log.warn('TARJUMAN_MOCK is on: all providers are offline fakes.');
   for (const warning of services.warnings) app.log.warn(warning);
-  if (process.argv.includes('--open')) {
-    // With an access token the page needs it once; it removes it from the address bar itself.
-    const token = config.accessToken ? `/?token=${encodeURIComponent(config.accessToken)}` : '';
-    // Always by the local name: "0.0.0.0" is where the server listens, not an address a
-    // browser can open, and only localhost may use the microphone without HTTPS.
-    openInBrowser(`http://localhost:${config.port}${token}`);
+  // Always by the local name: "0.0.0.0" is where the server listens, not an address a
+  // browser can open, and only localhost may use the microphone without HTTPS.
+  if (open) openInBrowser(pageUrl);
+  if (idle) {
+    app.log.info(`ends by itself ${IDLE_EXIT_MS / 60_000} minutes after the last page closes`);
+    idle.update(0);
   }
   if (!services.chains.stt.hasConfigured()) {
     app.log.warn(
