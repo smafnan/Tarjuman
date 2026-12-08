@@ -12,7 +12,8 @@ The measurements are read-aloud recordings, six per direction. What they cannot 
 - Run `npm run doctor` with real keys and fix whatever the providers have changed since.
 - One full call per calling app and operating system in use, following
   [CALL-APPS.md](CALL-APPS.md) and [TEAMS-SETUP.md](TEAMS-SETUP.md). Nobody has yet tried a
-  real call in each app.
+  real call in each app. That includes the desktop app listening to the Teams desktop app:
+  it has been tested with the sound of other programs, not yet in a real Teams call.
 - Run `npm run bench` on your own voices (20 Urdu sentences, several with English terms, and
   20 German ones) to confirm the default recognizer order for you.
 - Watch the live engine over a working day. Its concurrency limit on the free tier is not
@@ -56,9 +57,10 @@ What the measurements point to:
 
 ## 4. Easier setup
 
-- A desktop package (Electron or Tauri) that ships its own virtual audio device handling
-  and captures the call application's audio directly, so there is no cable to install and
-  no sharing dialog.
+- A virtual microphone of Tarjuman's own for the desktop app. It already listens to the
+  calling program directly, with no sharing dialog and no second cable, but the translated
+  voice still reaches the call through a separate virtual cable (VB-CABLE).
+- A signed installer, so that Windows SmartScreen does not warn, and a desktop app for macOS.
 - A browser extension that acts as a virtual microphone, so the cable is not needed.
 - Captions inside Teams itself: Teams accepts caption lines from external captioners
   (CART) through a per-meeting URL, so everyone in the meeting could switch on Tarjuman's

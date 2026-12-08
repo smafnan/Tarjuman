@@ -11,6 +11,8 @@
     "tests/unit",
     "vitest.config.ts",
     "playwright.config.ts",
-    "tests/e2e"
+    "tests/e2e",
+    "tests/desktop",
+    "playwright.desktop.config.ts"
   ]
 }

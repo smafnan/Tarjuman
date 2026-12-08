@@ -20,6 +20,48 @@ test('they-say text is interpreted into Urdu, right to left', async ({ page }) =
   await expect(entry.locator('.entry__latency')).toHaveText(/\d\.\d s/);
 });
 
+test('every translated line shows a time, and the captions can float in their own window', async ({
+  page,
+  context,
+}) => {
+  await page.goto('/');
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+
+  await page.getByRole('textbox', { name: /Type in Urdu/ }).fill('یہ ایک ٹیسٹ ہے');
+  await page.getByRole('button', { name: 'Translate' }).click();
+
+  const entry = page.locator('.entry').first();
+  await expect(entry.locator('.entry__target')).not.toBeEmpty();
+  await expect(entry.locator('.entry__took')).toContainText(/^\d\.\d s/);
+  const words = (await entry.locator('.entry__target').innerText()).replace(/\s+/g, ' ').trim();
+
+  const [floating] = await Promise.all([
+    context.waitForEvent('page'),
+    page.getByRole('button', { name: 'Float captions' }).click(),
+  ]);
+  await expect(page.getByRole('button', { name: 'Close captions window' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect
+    .poll(async () => ((await floating.locator('body').innerText()) ?? '').replace(/\s+/g, ' '))
+    .toContain(words);
+
+  await floating.close();
+  await expect(page.getByRole('button', { name: 'Float captions' })).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('a browser without floating windows says why the captions cannot float', async ({ page }) => {
+  await page.addInitScript(() => {
+    // As in Firefox and Safari: the property answers with nothing.
+    Object.defineProperty(globalThis, 'documentPictureInPicture', { value: undefined, configurable: true });
+  });
+  await page.goto('/');
+  const button = page.getByRole('button', { name: 'Float captions' });
+  await expect(button).toBeDisabled();
+  await expect(button).toHaveAttribute('title', 'Floating captions need Chrome or Edge');
+});
+
 for (const size of [
   { width: 480, height: 640 },
   { width: 768, height: 700 },

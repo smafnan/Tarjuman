@@ -7,6 +7,7 @@
  */
 
 import type { DiagnosticsReport, KeysResponse, SpeechCheckReport } from '../../../shared/api';
+import type { AudioAppList } from '../../../shared/desktop';
 import type { LangCode } from '../../../shared/languages';
 import type {
   DropReason,
@@ -29,8 +30,10 @@ export type MicMode = 'auto' | 'push-to-talk';
  * Where the other side's voice is captured from.
  * - `display`: the browser's screen-share picker (a Teams browser tab, or system audio)
  * - `device`: an audio input device, typically a virtual cable that Teams plays into
+ * - `app`: the calling program itself (the Teams app, Zoom, ...); in the desktop app only,
+ *   which in turn has no screen-share picker
  */
-export type IncomingSourceKind = 'display' | 'device';
+export type IncomingSourceKind = 'display' | 'device' | 'app';
 
 export type VadSensitivity = 'low' | 'normal' | 'high';
 
@@ -71,9 +74,18 @@ export interface IncomingLocalSettings {
   sourceKind: IncomingSourceKind;
   /** Input device id when `sourceKind` is `device`, '' = system default. */
   deviceId: string;
+  /**
+   * The program to listen to when `sourceKind` is `app`: its file name ("ms-teams.exe"),
+   * `EVERYTHING` (src/shared/desktop.ts), or '' for the calling app that is running.
+   */
+  appTarget: string;
   /** Output device for the translated voice (your headphones), '' = system default. */
   sinkId: string;
-  /** 0..1 — volume of the original voice when Tarjuman replays it (see `ChannelRuntime.replaysOriginal`). */
+  /**
+   * 0..1 — volume of the original voice where Tarjuman decides it: when it replays it (see
+   * `ChannelRuntime.replaysOriginal`), or turns the calling program down to it
+   * (`ChannelRuntime.turnsDownOriginal`).
+   */
   originalGain: number;
   /** Lower the original voice while the translation is being spoken. */
   duckOriginal: boolean;
@@ -148,6 +160,11 @@ export interface ChannelRuntime {
   pending: number;
   /** True when Tarjuman replays the original voice in its own mix (incoming channel only). */
   replaysOriginal: boolean;
+  /**
+   * True when Tarjuman keeps the calling program itself turned down in the Windows volume
+   * mixer while it listens to it, and gives it its volume back afterwards (incoming only).
+   */
+  turnsDownOriginal: boolean;
   /** Label of the device translated speech is routed to. */
   sinkLabel: string | null;
   /** False when the chosen output device could not be selected and the default is used. */
@@ -206,6 +223,8 @@ export interface TranscriptEntry {
   audioMs: number;
   /** End of speech -> translated voice starts playing, in ms. Null until known. */
   latencyMs: number | null;
+  /** End of speech -> the translated text was there, in ms. Null until known. */
+  textMs: number | null;
   timings: UtteranceTimings | null;
   providers: Partial<Record<ProviderKind, string>>;
   dropReason: DropReason | null;
@@ -232,8 +251,10 @@ export interface DeviceState {
   labelsAvailable: boolean;
   /** False in browsers that cannot route audio to a chosen output device. */
   canChooseOutput: boolean;
-  /** False in browsers without screen-share audio capture. */
+  /** False in browsers without screen-share audio capture, and in the desktop app. */
   canCaptureDisplayAudio: boolean;
+  /** True in the desktop app, which can listen to one program. */
+  canCaptureApps: boolean;
 }
 
 export type NoticeLevel = 'info' | 'success' | 'warning' | 'error';
@@ -309,6 +330,8 @@ export interface AppController {
   /** Ask for microphone permission so device names become visible, then refresh the device list. */
   unlockDeviceLabels(): Promise<void>;
   refreshDevices(): Promise<void>;
+  /** The programs that can be listened to right now (desktop app; an empty list elsewhere). */
+  listAudioApps(): Promise<AudioAppList>;
 
   /** Stop and discard translated speech that is queued or playing ("skip to live"). */
   flushPlayback(channel: ChannelId): void;

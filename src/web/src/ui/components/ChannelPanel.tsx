@@ -2,10 +2,13 @@ import { Mic, MonitorSpeaker, SlidersHorizontal, Square, TriangleAlert, Volume2 
 import { useId, useMemo, useRef, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
+import { EVERYTHING } from '../../../../shared/desktop';
 import { LANGUAGES, type LangCode } from '../../../../shared/languages';
 import { SPEECH_RATE_MAX, SPEECH_RATE_MIN, type ChannelId, type Engine } from '../../../../shared/settings';
 import { useAppStore } from '../../state/store';
+import type { IncomingSourceKind } from '../../state/types';
 import { controller } from '../controller';
+import { useAudioApps } from '../hooks/useAudioApps';
 import { useEndAnchor } from '../hooks/useEndAnchor';
 import { callAppInfo } from '../lib/callApps';
 import { CHANNEL_COPY, sessionChannelPatch } from '../lib/channels';
@@ -13,6 +16,7 @@ import { cx } from '../lib/cx';
 import { deviceOptions } from '../lib/devices';
 import { engineLine, engineStatus, ENGINE_LABEL, type EngineSituation } from '../lib/engine';
 import { formatPercent, formatRate, formatSeconds } from '../lib/format';
+import { programNote, programOptions } from '../lib/programs';
 import { createHoldKey } from '../lib/pushToTalk';
 import { SelectField, Segmented, Slider, Spinner, Switch } from './controls';
 import { Dialog } from './Dialog';
@@ -365,28 +369,57 @@ function OutgoingControls() {
 function IncomingControls() {
   const local = useAppStore((state) => state.settings.incoming);
   const devices = useAppStore((state) => state.devices);
-  const { sinkOk, replaysOriginal, capturing } = useAppStore(
+  const { sinkOk, replaysOriginal, turnsDownOriginal, capturing } = useAppStore(
     useShallow((state) => ({
       sinkOk: state.channels.incoming.sinkOk,
       replaysOriginal: state.channels.incoming.replaysOriginal,
+      turnsDownOriginal: state.channels.incoming.turnsDownOriginal,
       capturing: state.channels.incoming.capture === 'capturing',
     })),
   );
   const update = controller().updateSettings.bind(controller());
+  // The desktop app listens to the calling program itself; a browser shares a tab or screen.
+  const fromProgram = local.sourceKind === 'app';
+  const programs = useAudioApps(devices.canCaptureApps);
+  const programHint = fromProgram
+    ? programNote(programs.list.apps, local.appTarget, programs.list.supported, programs.list.problem)
+    : null;
+  const programTrouble = !programs.list.supported || programs.list.problem !== undefined;
+  const sources: { value: IncomingSourceKind; label: string }[] = devices.canCaptureApps
+    ? [
+        { value: 'app', label: 'A program' },
+        { value: 'device', label: 'Audio device' },
+      ]
+    : [
+        { value: 'display', label: 'Browser tab or screen' },
+        { value: 'device', label: 'Audio device' },
+      ];
 
   return (
     <div className="controls">
       <Segmented
         label="Listen to"
         value={local.sourceKind}
-        options={[
-          { value: 'display', label: 'Browser tab or screen' },
-          { value: 'device', label: 'Audio device' },
-        ]}
+        options={sources}
         onChange={(sourceKind) => update({ incoming: { sourceKind } })}
         disabled={capturing}
       />
-      {local.sourceKind === 'device' ? (
+      {fromProgram ? (
+        // Looked up again whenever the field is reached: programs start and end.
+        <div onFocusCapture={programs.refresh} onPointerEnter={programs.refresh}>
+          <SelectField
+            label="Program that plays the call"
+            value={local.appTarget}
+            options={programOptions(programs.list.apps, local.appTarget)}
+            onChange={(appTarget) => update({ incoming: { appTarget } })}
+            note={
+              programHint ? (
+                <span className={programTrouble ? 'field__note--warn' : undefined}>{programHint}</span>
+              ) : undefined
+            }
+          />
+        </div>
+      ) : local.sourceKind === 'device' ? (
         <SelectField
           label="Device that carries the call audio"
           value={local.deviceId}
@@ -418,28 +451,50 @@ function IncomingControls() {
       <details className="advanced">
         <summary>Advanced</summary>
         <div className="advanced__body">
-          <Slider
-            label="Original voice volume"
-            value={local.originalGain}
-            min={0}
-            max={1}
-            step={0.05}
-            format={formatPercent}
-            onChange={(originalGain) => update({ incoming: { originalGain } })}
-            disabled={capturing && !replaysOriginal}
-            note="Applies when Tarjuman replays the original: a muted tab, or a virtual cable."
-          />
-          <Switch
-            checked={local.duckOriginal}
-            onChange={(duckOriginal) => update({ incoming: { duckOriginal } })}
-            label="Lower the original while the translation plays"
-          />
-          <Switch
-            checked={local.suppressLocalTabAudio}
-            onChange={(suppressLocalTabAudio) => update({ incoming: { suppressLocalTabAudio } })}
-            label="Mute the captured tab itself"
-            note="You then hear the original only through Tarjuman, at the volume above. Browser tabs only; takes effect the next time capture starts."
-          />
+          {fromProgram ? (
+            <Slider
+              label="Volume of the call itself"
+              value={local.originalGain}
+              min={0}
+              max={1}
+              step={0.05}
+              format={formatPercent}
+              onChange={(originalGain) => update({ incoming: { originalGain } })}
+              disabled={local.appTarget === EVERYTHING || (capturing && !turnsDownOriginal)}
+              note={
+                local.appTarget === EVERYTHING
+                  ? 'Applies when one program is listened to. Everything at once cannot be turned down.'
+                  : 'While Tarjuman listens, it turns the calling program down to this volume in Windows, so that it does not talk over the translation, and gives it its volume back afterwards. Never below 2 %: Tarjuman hears what the program plays.'
+              }
+            />
+          ) : (
+            <>
+              <Slider
+                label="Original voice volume"
+                value={local.originalGain}
+                min={0}
+                max={1}
+                step={0.05}
+                format={formatPercent}
+                onChange={(originalGain) => update({ incoming: { originalGain } })}
+                disabled={capturing && !replaysOriginal}
+                note="Applies when Tarjuman replays the original: a muted tab, or a virtual cable."
+              />
+              <Switch
+                checked={local.duckOriginal}
+                onChange={(duckOriginal) => update({ incoming: { duckOriginal } })}
+                label="Lower the original while the translation plays"
+              />
+            </>
+          )}
+          {devices.canCaptureApps ? null : (
+            <Switch
+              checked={local.suppressLocalTabAudio}
+              onChange={(suppressLocalTabAudio) => update({ incoming: { suppressLocalTabAudio } })}
+              label="Mute the captured tab itself"
+              note="You then hear the original only through Tarjuman, at the volume above. Browser tabs only; takes effect the next time capture starts."
+            />
+          )}
           <RateAndVolume channel="incoming" />
         </div>
       </details>

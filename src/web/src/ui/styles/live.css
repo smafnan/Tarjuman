@@ -345,17 +345,6 @@
   line-height: 22px;
 }
 
-/* ------------------------------------------------------------------ the conversation */
-
-/* Spoken live: there is no wait after the sentence to put a number to. */
-.entry__latency--live {
-  color: var(--text-muted);
-  font: 540 9.5px / 1 var(--font-display);
-  font-stretch: 135%;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-}
-
 /* ------------------------------------------------------------------ settings */
 
 .engines {

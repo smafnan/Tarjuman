@@ -4,12 +4,12 @@ import { API, HEALTH_APP, type HealthResponse } from '../shared/api';
 
 /**
  * Starting and stopping Tarjuman for one person on one computer: the browser it opens, how a
- * running Tarjuman is recognized, and when a server started by the installed app's launcher
+ * running Tarjuman is recognized, and when a server started with --exit-when-idle
  * ends by itself.
  */
 
 /**
- * How long a server started by the launcher stays up with no page open. Long enough for a
+ * How long a server started with --exit-when-idle stays up with no page open. Long enough for a
  * reload, a browser restart or a tab closed by mistake; short enough that closing the browser
  * also ends Tarjuman without anyone having to find a process.
  */

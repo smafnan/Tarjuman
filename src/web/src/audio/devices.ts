@@ -1,3 +1,4 @@
+import { desktop } from '../desktop';
 import type { AudioDevice, DeviceState } from '../state/types';
 
 /**
@@ -33,6 +34,7 @@ function toAudioDevice(info: MediaDeviceInfo, index: number, noun: string): Audi
 export interface Capabilities {
   canChooseOutput: boolean;
   canCaptureDisplayAudio: boolean;
+  canCaptureApps: boolean;
 }
 
 export function detectCapabilities(): Capabilities {
@@ -42,10 +44,14 @@ export function detectCapabilities(): Capabilities {
   // Only Chromium-based desktop browsers deliver audio from getDisplayMedia.
   const chromium = 'chrome' in globalThis || /\b(Chrome|Chromium|Edg)\//.test(navigator.userAgent);
   const mobile = /Android|iPhone|iPad/i.test(navigator.userAgent);
+  // The desktop app has no sharing dialog to choose a tab or screen in. It listens to the
+  // calling program directly instead.
+  const inDesktopApp = desktop() !== null;
   return {
     canChooseOutput: contextSink || elementSink,
     canCaptureDisplayAudio:
-      typeof navigator.mediaDevices?.getDisplayMedia === 'function' && chromium && !mobile,
+      typeof navigator.mediaDevices?.getDisplayMedia === 'function' && chromium && !mobile && !inDesktopApp,
+    canCaptureApps: inDesktopApp,
   };
 }
 

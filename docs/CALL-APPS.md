@@ -4,6 +4,13 @@ Tarjuman works the same way with every calling app. Only the names of the settin
 The setup guide in the app (**Setup guide**, first question "Which app is the call in?")
 shows the same content for your app, with live checks and test buttons.
 
+Tarjuman comes in two forms, and this page says which one a step is for:
+
+- **The desktop app** (Windows): its own window, installed with one setup file. It listens to
+  the calling program itself.
+- **The browser version** (any system): a page in Chrome or Edge, started with `npm start`.
+  It hears the call through a shared tab or screen, or a second virtual cable.
+
 Two connections have to exist:
 
 | Direction      | From                        | To                                                       |
@@ -21,7 +28,7 @@ default output.
 
 ## What to set where
 
-| App                  | Runs in            | Tarjuman: microphone                 | Tarjuman: translated voice goes to | App: microphone | Switch off or change in the app                                                              | How Tarjuman hears the app                                   |
+| App                  | Runs in            | Tarjuman: microphone                 | Tarjuman: translated voice goes to | App: microphone | Switch off or change in the app                                                              | How the browser version hears the app                        |
 | -------------------- | ------------------ | ------------------------------------ | ---------------------------------- | --------------- | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
 | Teams in the browser | browser tab        | your real microphone, chosen by name | CABLE Input                        | CABLE Output    | Noise suppression Low/Off; High fidelity music mode on                                       | share the tab with "Also share tab audio"                    |
 | Teams desktop app    | desktop program    | same                                 | CABLE Input                        | CABLE Output    | Noise suppression Low/Off; Voice isolation off; automatic mic sensitivity off; music mode on | share the entire screen with system audio, or a second cable |
@@ -41,9 +48,21 @@ translation instead of you.
 
 ## How Tarjuman hears the call
 
-- **App in a browser tab** (Meet, Teams or Zoom in the browser, and the web versions of the
+- **Desktop app, any calling program on Windows**: nothing to share and no second cable.
+  Under _They speak_ → **Devices and voice**, _Listen to_ is **A program** (the default in the
+  desktop app) and _Program that plays the call_ is **Automatic**: the first known calling app
+  that runs (Teams, Zoom, Webex, Slack, Discord, WhatsApp, Skype, Telegram, Signal). Press
+  **Capture their audio**. To use another program, choose it by name. For a call in a
+  browser, choose the browser, which is listed while it plays sound; Tarjuman then hears
+  everything that browser plays. **Everything this computer plays** is the last resort. It
+  hears every sound except Tarjuman's own voice. This needs Windows 10 version 2004 or newer.
+  While it listens, Tarjuman turns the program down in the Windows volume mixer (10 % by
+  default, _Advanced → Volume of the call itself_) so that it does not talk over the
+  translation, and gives it its volume back as soon as it falls silent and when you stop. What Tarjuman hears keeps its full
+  level.
+- **Browser version, app in a browser tab** (Meet, Teams or Zoom in the browser, and the web versions of the
   others): press **Capture their audio**, choose the tab and tick **Also share tab audio**.
-- **App as a desktop program**: either press **Capture their audio**, choose **Entire screen**
+- **Browser version, app as a desktop program**: either press **Capture their audio**, choose **Entire screen**
   and tick **Also share system audio** (the box is at the bottom of Chrome's dialog; works on
   Windows, and on macOS 14.2 or newer), or, most dependable, set the app's speaker to a second
   virtual cable and select its recording end under **Audio device** in _They speak_.
@@ -58,11 +77,17 @@ own names in your version.
 
 ### Microsoft Teams
 
-Desktop: Settings → Devices; Teams in the browser has its own microphone setting, separate
+Desktop: Settings → Devices (Microphone: **CABLE Output**); Teams in the browser has its own microphone setting, separate
 from the desktop app: set it in the Teams tab, and check Chrome's site controls for
 teams.microsoft.com. In a meeting, the arrow next to **Mic** → **More audio settings** →
 **High fidelity music mode** (confirmed) lets you turn off echo cancellation, noise
 suppression and gain control; it is chosen per meeting. Details: [TEAMS-SETUP.md](TEAMS-SETUP.md).
+
+With the Tarjuman desktop app, the Teams desktop app (`ms-teams.exe`, the classic one is
+`teams.exe`) is heard directly. Tarjuman side: _Listen to_ **A program**, nothing to share.
+Teams side: Settings → Devices → Microphone = **CABLE Output**; the speaker stays your
+headset. This route has been tested with the sound of other programs, not yet in a real
+Teams call.
 
 ### Zoom
 
@@ -95,12 +120,17 @@ choose the app's "original sound" or "music" mode.
 
 ## If something does not work
 
-| What you see                                                                                      | Cause and fix                                                                                                                                                                                                                                |
-| ------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| In the Teams desktop app the others hear the German voice, but Tarjuman hears nothing of the call | The screen share had no system audio. Capture again, choose **Entire screen** and tick **Also share system audio** at the bottom of Chrome's dialog. Or use a second cable as the app's speaker.                                             |
-| In Teams in Chrome Tarjuman hears the call, but the others hear nothing                           | Teams in the browser has its own microphone setting, separate from the desktop app's. Choose "CABLE Output" there, and allow the microphone for teams.microsoft.com in Chrome's site controls.                                               |
-| After choosing the cable in Teams, Tarjuman hears its own translation instead of them             | Tarjuman's microphone was "System default", which became the cable. Choose your real microphone by name (for example "Microphone (Logitech USB Headset H540)") under _You speak_ → **Devices and voice**. The guide warns when this happens. |
-| The others hear a chopped or robotic voice                                                        | Noise suppression, voice isolation or automatic volume in the app. Switch them off as in the table.                                                                                                                                          |
-| The app's microphone level does not move during **Play a test phrase**                            | "Translated voice goes to" is not CABLE Input, or the app's microphone is not CABLE Output.                                                                                                                                                  |
-| You hear nothing of the translation                                                               | The Windows default output is the cable. Set it back to your headphones, and choose them under **Translated voice plays on**.                                                                                                                |
-| "Nothing to listen to: the share did not include audio"                                           | The audio box in the sharing dialog was not ticked. Capture again.                                                                                                                                                                           |
+| What you see                                                                                                       | Cause and fix                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Browser version: in the Teams desktop app the others hear the German voice, but Tarjuman hears nothing of the call | The screen share had no system audio. Capture again, choose **Entire screen** and tick **Also share system audio** at the bottom of Chrome's dialog. Or use a second cable as the app's speaker.                                             |
+| In Teams in Chrome Tarjuman hears the call, but the others hear nothing                                            | Teams in the browser has its own microphone setting, separate from the desktop app's. Choose "CABLE Output" there, and allow the microphone for teams.microsoft.com in Chrome's site controls.                                               |
+| After choosing the cable in Teams, Tarjuman hears its own translation instead of them                              | Tarjuman's microphone was "System default", which became the cable. Choose your real microphone by name (for example "Microphone (Logitech USB Headset H540)") under _You speak_ → **Devices and voice**. The guide warns when this happens. |
+| The others hear a chopped or robotic voice                                                                         | Noise suppression, voice isolation or automatic volume in the app. Switch them off as in the table.                                                                                                                                          |
+| The app's microphone level does not move during **Play a test phrase**                                             | "Translated voice goes to" is not CABLE Input, or the app's microphone is not CABLE Output.                                                                                                                                                  |
+| You hear nothing of the translation                                                                                | The Windows default output is the cable. Set it back to your headphones, and choose them under **Translated voice plays on**.                                                                                                                |
+| "Nothing to listen to: the share did not include audio"                                                            | The audio box in the sharing dialog was not ticked. Capture again.                                                                                                                                                                           |
+| Desktop app: "No calling app is running" or "<Program> is not running"                                             | Start it, then press **Capture their audio** again. With "Automatic", Tarjuman picks the first known calling app that runs; for another program, choose it by name.                                                                          |
+| Desktop app: "<Program> is muted in the Windows volume mixer"                                                      | A muted program plays nothing that anyone, Tarjuman included, can listen to. Unmute it in the volume mixer (right-click the loudspeaker in the taskbar → Open volume mixer). Tarjuman turns the program down, never mutes it.                |
+| Desktop app: the call sounds quiet after Tarjuman was closed by force                                              | Tarjuman had turned the program down and could not give the volume back. Open Tarjuman once (it gives the volume back at its start), or raise the program in the Windows volume mixer.                                                       |
+| Desktop app: nothing is heard although the call talks                                                              | "Automatic" may have picked another calling app that runs. Choose the program by name under _They speak_ → Devices and voice, or **Everything this computer plays**.                                                                         |
+| Desktop app: "Listening to a program needs Windows 10 (version 2004) or newer"                                     | This Windows cannot hand over one program's sound. Choose **Audio device** and set the app's speaker to a second virtual cable, as in the browser version.                                                                                   |

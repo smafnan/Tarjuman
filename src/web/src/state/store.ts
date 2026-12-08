@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import { DEFAULT_SESSION_SETTINGS, sanitizeSessionSettings, type ChannelId } from '../../../shared/settings';
+import { desktop } from '../desktop';
 import {
   CALL_APPS,
   MAX_LIVE_CAPTION_CHARS,
@@ -39,6 +40,7 @@ export const DEFAULT_LOCAL_SETTINGS: LocalSettings = {
   incoming: {
     sourceKind: 'display',
     deviceId: '',
+    appTarget: '',
     sinkId: '',
     // The live voice runs about three seconds behind the speaker, so an unmuted call tab
     // talks over it the whole time. Muted, the call is replayed quietly under the voice.
@@ -106,8 +108,10 @@ export function sanitizeLocalSettings(input: unknown): LocalSettings {
       volume: num(out.volume, d.outgoing.volume, 0, 1.5),
     },
     incoming: {
-      sourceKind: oneOf(inc.sourceKind, ['display', 'device'] as const, d.incoming.sourceKind),
+      sourceKind: oneOf(inc.sourceKind, ['display', 'device', 'app'] as const, d.incoming.sourceKind),
       deviceId: str(inc.deviceId, d.incoming.deviceId),
+      // A file name, never longer than Windows allows one to be.
+      appTarget: str(inc.appTarget, d.incoming.appTarget).slice(0, 260),
       sinkId: str(inc.sinkId, d.incoming.sinkId),
       originalGain: num(inc.originalGain, d.incoming.originalGain, 0, 1),
       duckOriginal: bool(inc.duckOriginal, d.incoming.duckOriginal),
@@ -127,14 +131,57 @@ export function sanitizeLocalSettings(input: unknown): LocalSettings {
   };
 }
 
+/**
+ * Settings that fit where the page runs. The desktop app listens to the calling program and
+ * has no sharing dialog; a browser has the dialog and cannot listen to a program. `fresh`:
+ * nothing was saved yet, so the defaults are the desktop app's own.
+ */
+export function fitToEnvironment(
+  settings: LocalSettings,
+  inDesktopApp: boolean,
+  fresh: boolean,
+): LocalSettings {
+  const { sourceKind } = settings.incoming;
+  if (inDesktopApp) {
+    return {
+      ...settings,
+      incoming: { ...settings.incoming, sourceKind: sourceKind === 'display' ? 'app' : sourceKind },
+      callApp: fresh ? 'teams-desktop' : settings.callApp,
+    };
+  }
+  if (sourceKind !== 'app') return settings;
+  return { ...settings, incoming: { ...settings.incoming, sourceKind: 'display' } };
+}
+
+const CABLE_ADOPTED_KEY = 'tarjuman.cable-adopted';
+
+/** True once the desktop app has sent the translated voice to a virtual cable by itself. */
+export function cableWasAdopted(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(CABLE_ADOPTED_KEY) === '1';
+  } catch {
+    // Without storage it cannot be remembered either: better not at all than at every start.
+    return true;
+  }
+}
+
+export function rememberCableAdopted(): void {
+  try {
+    globalThis.localStorage?.setItem(CABLE_ADOPTED_KEY, '1');
+  } catch {
+    // See cableWasAdopted.
+  }
+}
+
 export function loadSettings(): LocalSettings {
+  const inDesktopApp = desktop() !== null;
   try {
     const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
-    if (raw) return sanitizeLocalSettings(JSON.parse(raw));
+    if (raw) return fitToEnvironment(sanitizeLocalSettings(JSON.parse(raw)), inDesktopApp, false);
   } catch {
     // Corrupt or inaccessible storage: fall through to defaults.
   }
-  return sanitizeLocalSettings(undefined);
+  return fitToEnvironment(sanitizeLocalSettings(undefined), inDesktopApp, true);
 }
 
 export function saveSettings(settings: LocalSettings): void {
@@ -158,6 +205,7 @@ export function initialChannelRuntime(): ChannelRuntime {
     queueMs: 0,
     pending: 0,
     replaysOriginal: false,
+    turnsDownOriginal: false,
     sinkLabel: null,
     sinkOk: true,
     outputBlocked: false,
@@ -186,6 +234,8 @@ export function initialState(): AppState {
       labelsAvailable: false,
       canChooseOutput: false,
       canCaptureDisplayAudio: false,
+      // Known before the first look at the devices: the choices of the two places differ.
+      canCaptureApps: desktop() !== null,
     },
     notices: [],
   };

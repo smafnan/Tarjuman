@@ -7,6 +7,7 @@ import {
   type SpeechCheckReport,
   type SpeechCheckRequest,
 } from '../../../shared/api';
+import type { AudioAppList } from '../../../shared/desktop';
 import { LANGUAGES, type LangCode } from '../../../shared/languages';
 import {
   floatToPcm16,
@@ -19,6 +20,7 @@ import {
   type SpeechChunkHeader,
 } from '../../../shared/protocol';
 import type { ChannelId } from '../../../shared/settings';
+import { openAppAudio } from '../audio/appSource';
 import { cancelBrowserSpeech, primeBrowserVoices, speakWithBrowser } from '../audio/browserTts';
 import { CaptureChannel } from '../audio/capture';
 import { decodeToMono } from '../audio/decode';
@@ -35,12 +37,14 @@ import {
   type OpenedSource,
   type SourceKind,
 } from '../audio/sources';
+import { desktop } from '../desktop';
 import { ApiError, apiBytes, apiGet, apiSend, getAccessToken, pcmToBase64 } from '../net/api';
 import { ServerConnection } from '../net/connection';
 import {
   addEntry,
   appendLiveCaption,
   clearTranscript,
+  cableWasAdopted,
   dismissNotice,
   mergeDeep,
   patchChannel,
@@ -48,6 +52,7 @@ import {
   pushNotice,
   removeEntry,
   sanitizeLocalSettings,
+  rememberCableAdopted,
   saveSettings,
   transcriptForExport,
   useAppStore,
@@ -180,6 +185,8 @@ class Controller implements AppController {
   private readonly lagFrom: Record<ChannelId, number | null> = { outgoing: null, incoming: null };
   /** The virtual cable the user was last warned about as a microphone, so it is said once. */
   private warnedMicrophone: string | null = null;
+  /** The volume the calling program was last told to keep, so that it is told once. */
+  private programLevel: number | null = null;
   /** The browser's own voice (the fallback) is talking on the default speakers. */
   private browserSpeaking = false;
   private pttHeld = false;
@@ -292,7 +299,43 @@ class Controller implements AppController {
     primeBrowserVoices();
     this.connection.connect();
     navigator.mediaDevices?.addEventListener?.('devicechange', () => void this.onDevicesChanged());
+    this.tellDesktop();
     await this.refreshDevices();
+  }
+
+  /** The desktop app's window follows the page: its frame, and whether closing it asks first. */
+  private tellDesktop(): void {
+    const app = desktop();
+    if (!app) return;
+    const { channels } = useAppStore.getState();
+    app.setBusy(
+      CHANNELS.some(
+        (channel) => channels[channel].capture !== 'idle' && channels[channel].capture !== 'error',
+      ),
+    );
+    app.setTheme(this.settings.ui.theme === 'light' ? 'light' : 'dark');
+  }
+
+  /**
+   * The desktop app does not take over the settings of the browser version, and the one that
+   * silently decides whether the other side hears anything is where the translated voice
+   * goes. The first time a virtual cable is seen while nothing was chosen (at the first
+   * start, or after the cable was installed and the computer restarted), that is where. Once
+   * only: someone who then chooses the system default keeps it.
+   */
+  private adoptVirtualCable(): void {
+    if (!desktop() || cableWasAdopted() || this.settings.outgoing.sinkId !== '') return;
+    const cables = useAppStore.getState().devices.outputs.filter((device) => device.virtual);
+    // VB-CABLE shows its one cable twice ("CABLE Input" and "CABLE In 16ch"): the plain one.
+    const cable = cables.find((device) => /cable input/i.test(device.label)) ?? cables[0];
+    if (!cable) return;
+    rememberCableAdopted();
+    this.updateSettings({ outgoing: { sinkId: cable.deviceId } });
+    pushNotice(
+      'info',
+      `Your translated voice goes to ${cable.label}. In your calling app, choose the cable's other end ` +
+        '("CABLE Output") as the microphone.',
+    );
   }
 
   // -------------------------------------------------------------------------------------
@@ -355,6 +398,8 @@ class Controller implements AppController {
           translations: message.translations,
           status: speaks ? 'speaking' : entry.status,
           providers: { ...entry.providers, mt: message.provider },
+          // Once: a later message must not move the clock.
+          ...(entry.textMs === null ? { textMs: Math.max(0, Math.round(Date.now() - entry.createdAt)) } : {}),
         }));
         return;
       }
@@ -637,6 +682,7 @@ class Controller implements AppController {
       translations: {},
       audioMs: 0,
       latencyMs: null,
+      textMs: null,
       timings: null,
       providers: {},
       dropReason: null,
@@ -788,7 +834,32 @@ class Controller implements AppController {
         opening: openDisplayAudio({ suppressLocalAudioPlayback: s.incoming.suppressLocalTabAudio }),
       };
     }
+    if (s.incoming.sourceKind === 'app') {
+      this.programLevel = s.incoming.originalGain;
+      return {
+        kind: 'app',
+        opening: openAppAudio({
+          target: s.incoming.appTarget,
+          level: s.incoming.originalGain,
+          onMuted: (muted, label) => this.onProgramMuted(muted, label),
+        }),
+      };
+    }
     return { kind: 'device', opening: openInputDevice(s.incoming.deviceId) };
+  }
+
+  /** A muted program plays nothing that could be listened to. Nothing fails, so it has to be said. */
+  private onProgramMuted(muted: boolean, label: string): void {
+    // Also while the capture is still starting: a program that is muted from the beginning
+    // says so before anything else.
+    const { capture } = useAppStore.getState().channels.incoming;
+    if (capture === 'idle' || capture === 'error') return;
+    const warning = muted
+      ? `${label} is muted in the Windows volume mixer, so Tarjuman cannot hear it. Unmute it there ` +
+        '(right-click the loudspeaker in the taskbar, then "Open volume mixer").'
+      : null;
+    patchChannel('incoming', { captureWarning: warning });
+    if (warning) pushNotice('warning', warning);
   }
 
   async startChannel(channel: ChannelId): Promise<void> {
@@ -818,11 +889,12 @@ class Controller implements AppController {
     const track = source.stream.getAudioTracks()[0];
     const onEnded = () => {
       if (this.sources[channel] !== source) return;
+      const why = source.endMessage;
       this.stopChannel(channel);
       pushNotice(
         'warning',
         channel === 'incoming'
-          ? 'Audio sharing ended, so the other side is no longer being interpreted.'
+          ? `${why ?? 'Audio sharing ended.'} The other side is no longer being interpreted.`
           : 'The microphone was disconnected.',
       );
     };
@@ -832,6 +904,7 @@ class Controller implements AppController {
       await this.captures[channel].start(source.stream);
     } catch (error) {
       stopStream(source.stream);
+      source.close?.();
       this.captureFailed(channel, `Voice detection could not start: ${errorMessage(error)}`);
       return;
     }
@@ -844,6 +917,7 @@ class Controller implements AppController {
     }
 
     patchChannel(channel, { capture: 'capturing', captureError: null, sourceLabel: source.label });
+    this.tellDesktop();
     if (channel === 'outgoing') this.checkMicrophone(source);
     this.applyPassthrough();
     this.updateGates();
@@ -863,6 +937,7 @@ class Controller implements AppController {
   private captureSignature(channel: ChannelId): string {
     const s = this.settings;
     if (channel === 'outgoing') return `mic:${s.outgoing.micDeviceId}:${s.headphones ? 'raw' : 'aec'}`;
+    if (s.incoming.sourceKind === 'app') return `app:${s.incoming.appTarget}`;
     return s.incoming.sourceKind === 'device' ? `device:${s.incoming.deviceId}` : 'display';
   }
 
@@ -875,6 +950,7 @@ class Controller implements AppController {
       level: 0,
       captureWarning: null,
     });
+    this.tellDesktop();
     pushNotice('error', message);
   }
 
@@ -883,7 +959,10 @@ class Controller implements AppController {
     this.sources[channel] = null;
     this.openedWith[channel] = null;
     void this.captures[channel].stop();
-    if (source) stopStream(source.stream);
+    if (source) {
+      stopStream(source.stream);
+      source.close?.();
+    }
     if (channel === 'outgoing') this.pttHeld = false;
     patchChannel(channel, {
       capture: 'idle',
@@ -893,8 +972,10 @@ class Controller implements AppController {
       level: 0,
       pttHeld: false,
       replaysOriginal: false,
+      turnsDownOriginal: false,
       captureWarning: null,
     });
+    this.tellDesktop();
     this.applyPassthrough();
     this.updateGates();
     this.syncLive(channel);
@@ -950,7 +1031,14 @@ class Controller implements AppController {
     this.buses.incoming.setPassthrough(replay && theirs ? theirs.stream : null);
     this.buses.incoming.setPassthroughLevel(s.incoming.originalGain);
     this.buses.incoming.setDucking(s.incoming.duckOriginal);
-    patchChannel('incoming', { replaysOriginal: replay });
+    // A program that is listened to directly keeps playing by itself: it is turned down to
+    // the same volume instead of being replayed at it.
+    const turnDown = theirs?.setOriginalLevel;
+    if (turnDown && this.programLevel !== s.incoming.originalGain) {
+      this.programLevel = s.incoming.originalGain;
+      turnDown(s.incoming.originalGain);
+    }
+    patchChannel('incoming', { replaysOriginal: replay, turnsDownOriginal: turnDown !== undefined });
   }
 
   /**
@@ -1060,6 +1148,7 @@ class Controller implements AppController {
 
     this.applyPassthrough();
     this.updateGates();
+    if (previous.ui.theme !== next.ui.theme) this.tellDesktop();
     // After the session update above: the server takes `live.open` only for a channel whose
     // settings ask for the live engine.
     for (const channel of CHANNELS) this.syncLive(channel);
@@ -1129,6 +1218,21 @@ class Controller implements AppController {
     return this.syncDevices(false);
   }
 
+  async listAudioApps(): Promise<AudioAppList> {
+    const app = desktop();
+    if (!app) return { supported: false, apps: [] };
+    try {
+      return await app.listAudioApps();
+    } catch (error) {
+      // Not "this Windows cannot do it": the lookup itself failed, and may work the next time.
+      return {
+        supported: true,
+        apps: [],
+        problem: `The programs could not be looked up: ${errorMessage(error)}`,
+      };
+    }
+  }
+
   /**
    * Read the device list and route the translated speech again where that can have changed.
    * `reroute` forces it for both channels; otherwise it happens when a refused device can now
@@ -1146,6 +1250,7 @@ class Controller implements AppController {
       return;
     }
     useAppStore.setState({ devices });
+    this.adoptVirtualCable();
     patchChannel('outgoing', { sinkLabel: this.sinkLabel(this.settings.outgoing.sinkId) });
     patchChannel('incoming', { sinkLabel: this.sinkLabel(this.settings.incoming.sinkId) });
     // Whether a device is a virtual cable feeds into mixing and echo decisions.

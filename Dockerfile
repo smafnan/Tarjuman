@@ -4,6 +4,9 @@
 FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
+# The desktop app is built on Windows; here only its types are needed, not Electron itself
+# (a download of about 100 MB that a build behind a proxy may not even reach).
+ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build

@@ -4,6 +4,8 @@ import {
   addEntry,
   appendLiveCaption,
   clearTranscript,
+  DEFAULT_LOCAL_SETTINGS,
+  fitToEnvironment,
   MAX_TRANSCRIPT_ENTRIES,
   patchChannel,
   patchEntry,
@@ -27,6 +29,7 @@ function entry(index: number, fields: Partial<TranscriptEntry> = {}): Transcript
     translations: { de: `Satz ${index}` },
     audioMs: 900,
     latencyMs: 700,
+    textMs: 400,
     timings: null,
     providers: {},
     dropReason: null,
@@ -187,5 +190,72 @@ describe("the live engine's running words", () => {
     expect(liveTarget.length).toBeGreaterThan(MAX_LIVE_CAPTION_CHARS - 10);
     expect(liveTarget.endsWith('Wort79 Wort80')).toBe(true);
     expect(liveTarget).toMatch(/^Wort\d+ /);
+  });
+});
+
+describe('settings that fit where the page runs', () => {
+  const withSource = (
+    sourceKind: 'display' | 'device' | 'app',
+    callApp = DEFAULT_LOCAL_SETTINGS.callApp,
+  ) => ({
+    ...DEFAULT_LOCAL_SETTINGS,
+    callApp,
+    incoming: { ...DEFAULT_LOCAL_SETTINGS.incoming, sourceKind },
+  });
+
+  it('listens to a program in the desktop app instead of the sharing dialog', () => {
+    expect(fitToEnvironment(withSource('display'), true, false).incoming.sourceKind).toBe('app');
+  });
+
+  it('starts a fresh desktop app with the Teams app as the calling app', () => {
+    expect(fitToEnvironment(withSource('display'), true, true).callApp).toBe('teams-desktop');
+  });
+
+  it('keeps the calling app of saved settings in the desktop app', () => {
+    expect(fitToEnvironment(withSource('display', 'teams-web'), true, false).callApp).toBe('teams-web');
+  });
+
+  it('keeps a saved audio device in the desktop app', () => {
+    expect(fitToEnvironment(withSource('device'), true, false).incoming.sourceKind).toBe('device');
+  });
+
+  it('keeps a saved program in the desktop app', () => {
+    expect(fitToEnvironment(withSource('app'), true, false).incoming.sourceKind).toBe('app');
+  });
+
+  it('goes back to the sharing dialog in a browser when the saved choice was a program', () => {
+    expect(fitToEnvironment(withSource('app'), false, false).incoming.sourceKind).toBe('display');
+  });
+
+  it('leaves everything else untouched in a browser', () => {
+    const device = withSource('device');
+    expect(fitToEnvironment(device, false, false)).toBe(device);
+    const display = withSource('display', 'teams-desktop');
+    expect(fitToEnvironment(display, false, true)).toBe(display);
+  });
+});
+
+describe('the program that is listened to, as a saved setting', () => {
+  const incoming = (patch: Record<string, unknown>) => sanitizeLocalSettings({ incoming: patch }).incoming;
+
+  it('keeps the file name of the program', () => {
+    expect(incoming({ appTarget: 'ms-teams.exe' }).appTarget).toBe('ms-teams.exe');
+  });
+
+  it('cuts a name longer than Windows allows to 260 characters', () => {
+    expect(incoming({ appTarget: 'a'.repeat(400) }).appTarget).toHaveLength(260);
+  });
+
+  it('turns anything that is not text into automatic', () => {
+    expect(incoming({ appTarget: 12 }).appTarget).toBe('');
+    expect(incoming({ appTarget: null }).appTarget).toBe('');
+  });
+
+  it('accepts the program as the source of their audio', () => {
+    expect(incoming({ sourceKind: 'app' }).sourceKind).toBe('app');
+  });
+
+  it('still refuses a source that does not exist', () => {
+    expect(incoming({ sourceKind: 'radio' }).sourceKind).toBe('display');
   });
 });

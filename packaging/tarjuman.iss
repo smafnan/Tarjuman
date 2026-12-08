@@ -1,13 +1,15 @@
-; Tarjuman for Windows: one installer with the app, the Node runtime it runs on and the
-; launcher behind its shortcuts. Built by "npm run package" (scripts/package.mjs), which
-; stages the files and passes AppVersion, StagingDir and OutputDir.
+; Tarjuman for Windows: one installer with the desktop app, which is Electron with Tarjuman's
+; code in an archive, its audio helper and its icon. Built by "npm run package"
+; (scripts/package.mjs), which packages the app and passes AppVersion, StagingDir (the app
+; folder with Tarjuman.exe in it) and OutputDir.
 
 #ifndef AppVersion
   #error Build the installer with "npm run package", not by compiling this script directly.
 #endif
 
 [Setup]
-; Never change the AppId: Windows recognizes an update of the installed Tarjuman by it.
+; Never change the AppId: Windows recognizes an update of the installed Tarjuman by it, and
+; an installation of the browser version (2.0.x) is updated to the desktop app by it.
 AppId={{559B88D3-E9C6-4D06-9E4C-97DC28014536}
 AppName=Tarjuman
 AppVersion={#AppVersion}
@@ -21,17 +23,17 @@ DefaultDirName={autopf}\Tarjuman
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; Windows 10 1809 or newer: what the bundled Node supports, and tar.exe for the cable package.
+; Windows 10 1809 or newer: what Electron needs, and tar.exe for the cable package.
 MinVersion=10.0.17763
 OutputDir={#OutputDir}
 OutputBaseFilename=Tarjuman-Setup-{#AppVersion}
-SetupIconFile={#StagingDir}\tarjuman.ico
+SetupIconFile={#StagingDir}\resources\tarjuman.ico
 UninstallDisplayIcon={app}\Tarjuman.exe
 UninstallDisplayName=Tarjuman
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
-; The running server is stopped by the code below; this is the fallback when that fails.
+; The running app is stopped by the code below; this is the fallback when that fails.
 CloseApplications=force
 RestartApplications=no
 
@@ -45,20 +47,26 @@ FinishedLabel=Setup has installed [name] on your computer. Start it from the Sta
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "vbcable"; Description: "Download and install VB-CABLE, the virtual audio cable that carries your translated voice into the call. It is made by VB-Audio (www.vb-cable.com) and is donationware. Windows asks for administrator approval, and needs a restart afterwards."; GroupDescription: "Virtual audio cable (not found on this computer):"; Check: not CableInstalled
 
+[InstallDelete]
+; The browser version (2.0.x) kept its Node runtime and its app here; the desktop app has
+; neither, and a leftover app\node_modules would only take space.
+Type: filesandordirs; Name: "{app}\runtime"
+Type: filesandordirs; Name: "{app}\app"
+
 [Files]
-Source: "{#StagingDir}\*"; DestDir: "{app}"; Excludes: "\app\.env,\tarjuman.ico"; Flags: ignoreversion recursesubdirs createallsubdirs
-; Settings someone changed survive an update.
-Source: "{#StagingDir}\app\.env"; DestDir: "{app}\app"; Flags: onlyifdoesntexist
+Source: "{#StagingDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Tarjuman"; Filename: "{app}\Tarjuman.exe"; Comment: "Live voice interpreter for calls"
-Name: "{autodesktop}\Tarjuman"; Filename: "{app}\Tarjuman.exe"; Comment: "Live voice interpreter for calls"; Tasks: desktopicon
+; The id ties the taskbar button to the app's window (src/desktop/main.ts sets the same one).
+Name: "{autoprograms}\Tarjuman"; Filename: "{app}\Tarjuman.exe"; AppUserModelID: "Tarjuman.Desktop"; Comment: "Live voice interpreter for calls"
+Name: "{autodesktop}\Tarjuman"; Filename: "{app}\Tarjuman.exe"; AppUserModelID: "Tarjuman.Desktop"; Comment: "Live voice interpreter for calls"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Tarjuman.exe"; Description: "Start Tarjuman"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-; The log of the last start. The keys in %APPDATA%\Tarjuman stay for a later installation.
+; The log of the last start. The keys in %APPDATA%\Tarjuman stay for a later installation,
+; unless the person says otherwise (see CurUninstallStepChanged).
 Type: filesandordirs; Name: "{localappdata}\Tarjuman"
 
 [Code]
@@ -76,17 +84,38 @@ begin
   Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\VBAudioVACMME');
 end;
 
-{ Stops only the server of this installation, never another program's Node. }
+{ The path as a PowerShell string between single quotes. }
+function PowerShellPath(const Path: String): String;
+begin
+  Result := Path;
+  StringChangeEx(Result, '''', '''''', True);
+  Result := '''' + Result + '''';
+end;
+
+{ Stops the programs of this installation: the desktop app with its engine, the Node server
+  of the browser version, and the audio helper. Matched by their full path in the
+  installation folder, never by name, so that another program's Node or Electron is left
+  alone. The app is asked to close and given a few seconds; what still runs then is ended.
+  The audio helper comes last and gets a moment of its own: when the app goes, it gives the
+  calling program its volume back and ends by itself. }
 procedure StopRunningTarjuman;
 var
-  Node: String;
+  Apps, Helper: String;
   ResultCode: Integer;
 begin
-  Node := ExpandConstant('{app}\runtime\node.exe');
-  StringChangeEx(Node, '''', '''''', True);
+  Apps := PowerShellPath(ExpandConstant('{app}\Tarjuman.exe')) + ',' +
+    PowerShellPath(ExpandConstant('{app}\runtime\node.exe'));
+  Helper := PowerShellPath(ExpandConstant('{app}\resources\TarjumanAudio.exe'));
   Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -NonInteractive -Command "Get-Process -Name node -ErrorAction SilentlyContinue | ' +
-    'Where-Object { $_.Path -eq ''' + Node + ''' } | Stop-Process -Force"',
+    '-NoProfile -NonInteractive -Command "' +
+    'function Ours($paths) { @(Get-Process -Name Tarjuman,TarjumanAudio,node -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ($paths -contains $_.Path) }) }; ' +
+    'function WaitGone($paths, $seconds) { $until = (Get-Date).AddSeconds($seconds); while ((Ours $paths).Count -gt 0 -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 250 } }; ' +
+    '$apps = @(' + Apps + '); $helper = @(' + Helper + '); ' +
+    'Ours $apps | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Object { [void]$_.CloseMainWindow() }; ' +
+    'WaitGone $apps 4; ' +
+    'Ours $apps | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }; ' +
+    'WaitGone $helper 3; ' +
+    'Ours $helper | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }"',
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
@@ -125,9 +154,27 @@ begin
   end;
 end;
 
+// The browser version (2.0.x) kept its settings in a file inside the installation: a
+// proxy, another port, model names. That folder is removed by this update, and the desktop
+// app reads the same names from the person's own folder, so the file moves there, unless
+// there is one already. (PORT in it no longer counts: the desktop app has its own.)
+procedure KeepSettingsOfBrowserVersion;
+var
+  Old, Kept: String;
+begin
+  Old := ExpandConstant('{app}\app\.env');
+  Kept := ExpandConstant('{userappdata}\Tarjuman\.env');
+  if FileExists(Old) and not FileExists(Kept) then
+  begin
+    ForceDirectories(ExtractFileDir(Kept));
+    FileCopy(Old, Kept, True);
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopRunningTarjuman;
+  KeepSettingsOfBrowserVersion;
   Result := '';
 end;
 
@@ -171,4 +218,11 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
     StopRunningTarjuman;
+  { Keys and settings are the person's, not the program's: they go only on a yes. A silent
+    uninstallation is not asked at all, and keeps them: nobody is there to answer. }
+  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
+    if SuppressibleMsgBox('Remove your keys and settings as well?' + #13#10#13#10 +
+        'They are kept in ' + ExpandConstant('{userappdata}\Tarjuman') + ' and are used again if you install Tarjuman later.',
+        mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then
+      DelTree(ExpandConstant('{userappdata}\Tarjuman'), True, True, True);
 end;

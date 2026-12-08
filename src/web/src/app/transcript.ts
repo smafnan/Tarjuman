@@ -46,6 +46,8 @@ export function formatTranscript(
         language: entry.sourceLang,
         text: entry.sourceText,
         translations: entry.translations,
+        textMs: entry.textMs,
+        latencyMs: entry.latencyMs,
       })),
       null,
       2,

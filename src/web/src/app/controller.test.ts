@@ -603,6 +603,30 @@ describe('latency badge', () => {
   });
 });
 
+describe('the time a translation took to appear', () => {
+  it('is counted from the end of the speech, once', async () => {
+    const { browser, app, socket } = await runningCall();
+    say(browser.detectors[0], 20, 30);
+    const { id } = socket.utterances.at(-1)!;
+    expect(app.useAppStore.getState().transcript[0]!.textMs).toBeNull();
+    const createdAt = app.useAppStore.getState().transcript[0]!.createdAt;
+    const translation = {
+      type: 'utterance.translation',
+      id,
+      channel: 'outgoing',
+      translations: { de: 'Satz.' },
+      provider: 'mt',
+      ms: 1,
+    } as const;
+    vi.setSystemTime(createdAt + 1_400);
+    socket.say(translation);
+    expect(app.useAppStore.getState().transcript[0]!.textMs).toBe(1_400);
+    vi.setSystemTime(createdAt + 3_000);
+    socket.say(translation);
+    expect(app.useAppStore.getState().transcript[0]!.textMs).toBe(1_400);
+  });
+});
+
 describe('a translation that the server did not speak', () => {
   it('is marked, so that nobody assumes the other side heard it', async () => {
     const { browser, app, socket } = await runningCall();

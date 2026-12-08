@@ -8,12 +8,14 @@ import './styles/base.css';
 import './styles/layout.css';
 import './styles/live.css';
 import './styles/guide.css';
+import './styles/captions.css';
 
 import { RotateCcw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import type { ChannelId } from '../../../shared/settings';
 import { Banners } from './components/Banners';
+import { CaptionWindow } from './components/CaptionWindow';
 import { ChannelPanel, DevicesSheet } from './components/ChannelPanel';
 import { Composer } from './components/Composer';
 import { Header } from './components/Header';
@@ -26,6 +28,7 @@ import { VoiceField } from './components/VoiceField';
 import { controller } from './controller';
 import { isDemo, loadDemo, replaySample } from './demo';
 import { useAppearance } from './hooks/useAppearance';
+import { useCaptionWindow } from './hooks/useCaptionWindow';
 import { useEntrance } from './hooks/useEntrance';
 import { usePushToTalk } from './hooks/usePushToTalk';
 
@@ -41,6 +44,7 @@ export function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('keys');
   const page = useRef<HTMLDivElement>(null);
   useAppearance();
+  const captions = useCaptionWindow();
   usePushToTalk();
   useEntrance(page);
 
@@ -84,6 +88,7 @@ export function App() {
         <div className="reading">
           <Transcript
             onOpenGuide={openGuide}
+            captions={{ supported: captions.supported, open: captions.open, onToggle: captions.toggle }}
             toolbarExtra={
               isDemo() ? (
                 <button className="button button--quiet button--small" type="button" onClick={replaySample}>
@@ -96,6 +101,8 @@ export function App() {
           <Toasts placement="page" covered={dialog !== null} />
         </div>
       </main>
+
+      <CaptionWindow target={captions.target} onClose={captions.frameless ? captions.toggle : undefined} />
 
       <SettingsDialog
         open={dialog === 'settings'}

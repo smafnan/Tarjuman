@@ -12,6 +12,8 @@ export default tseslint.config(
       'playwright-report/**',
       'test-results/**',
       'data/**',
+      // The app, installed into the project folder to try the installer.
+      'Tarjuman/**',
     ],
   },
   js.configs.recommended,
@@ -24,15 +26,21 @@ export default tseslint.config(
     },
   },
   {
-    files: ['src/server/**', 'scripts/**', 'tests/**', '*.config.{js,ts}'],
+    files: ['src/server/**', 'src/desktop/**', 'scripts/**', 'tests/**', '*.config.{js,ts}'],
     languageOptions: { globals: globals.node },
   },
+
   {
     files: ['scripts/**', 'src/server/index.ts'],
     rules: { 'no-console': 'off' },
   },
   {
-    files: ['src/web/**'],
+    // Runs on the audio thread, which has its own few globals and none of the page's.
+    files: ['src/web/public/worklets/**'],
+    languageOptions: { globals: globals.audioWorklet },
+  },
+  {
+    files: ['src/web/src/**'],
     languageOptions: { globals: globals.browser },
     plugins: { 'react-hooks': reactHooks },
     rules: { ...reactHooks.configs.recommended.rules },

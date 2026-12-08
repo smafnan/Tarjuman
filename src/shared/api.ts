@@ -26,8 +26,8 @@ export const API = {
 } as const;
 
 /**
- * `app` tells a Tarjuman apart from another program that answers on the same port, so the
- * installed app's launcher opens the page of a running Tarjuman instead of starting a second.
+ * `app` tells a Tarjuman apart from another program that answers on the same port, so a
+ * second start with --open shows the page of a running Tarjuman instead of failing.
  */
 export const HEALTH_APP = 'tarjuman';
 export interface HealthResponse {

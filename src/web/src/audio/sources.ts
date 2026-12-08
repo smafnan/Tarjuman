@@ -1,8 +1,11 @@
+import { desktop } from '../desktop';
+
 /**
  * Opening the audio sources of the two channels and explaining failures in plain language.
  */
 
-export type SourceKind = 'microphone' | 'display' | 'device';
+/** `app`: the sound of one program, in the desktop app (see appSource.ts). */
+export type SourceKind = 'microphone' | 'display' | 'device' | 'app';
 
 export interface OpenedSource {
   kind: SourceKind;
@@ -15,6 +18,12 @@ export interface OpenedSource {
   suppressesLocalPlayback: boolean;
   /** True when the capture excludes the audio this page plays (no self-capture loop). */
   excludesOwnAudio: boolean;
+  /** Why the source ended by itself, in words for the user, when it knows. */
+  endMessage?: string | null;
+  /** Releases what the source holds besides its stream. */
+  close?: () => void;
+  /** For a program: how loud the program itself stays while it is listened to, 0..1. */
+  setOriginalLevel?: (level: number) => void;
 }
 
 export class SourceError extends Error {
@@ -183,12 +192,23 @@ export function describeSourceError(error: unknown, kind: SourceKind): string {
   if (error instanceof SourceError) return error.message;
   const name = error instanceof DOMException || error instanceof Error ? error.name : '';
   const what =
-    kind === 'display' ? 'screen or tab sharing' : kind === 'device' ? 'the audio device' : 'the microphone';
+    kind === 'display'
+      ? 'screen or tab sharing'
+      : kind === 'device'
+        ? 'the audio device'
+        : kind === 'app'
+          ? 'the program'
+          : 'the microphone';
   switch (name) {
     case 'NotAllowedError':
     case 'SecurityError':
-      return kind === 'display'
-        ? 'Sharing was cancelled. Press the button again and choose the tab or screen that plays the call.'
+      if (kind === 'display') {
+        return 'Sharing was cancelled. Press the button again and choose the tab or screen that plays the call.';
+      }
+      // The desktop app allows itself; what refuses there is Windows.
+      return desktop()
+        ? `Windows does not let apps use ${what}. Open Windows Settings, Privacy & security, Microphone, ` +
+            'and switch on "Let desktop apps access your microphone".'
         : `Access to ${what} was blocked. Allow it in the browser's address bar (site settings) and try again.`;
     case 'NotFoundError':
     case 'OverconstrainedError':

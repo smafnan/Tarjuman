@@ -16,6 +16,7 @@ function entry(fields: Partial<TranscriptEntry>): TranscriptEntry {
     translations: { de: 'Wir veröffentlichen nächste Woche.', en: 'We will release next week.' },
     audioMs: 2000,
     latencyMs: 1800,
+    textMs: 1100,
     timings: null,
     providers: {},
     dropReason: null,
@@ -70,6 +71,14 @@ describe('formatTranscript', () => {
     expect(parsed).toHaveLength(2);
     expect(parsed[0]).toMatchObject({ speaker: 'Me', language: 'ur' });
     expect(parsed[1]).toMatchObject({ speaker: 'Them', language: 'de' });
+  });
+
+  it('keeps how long the text and the voice took in the JSON', () => {
+    const parsed = JSON.parse(
+      formatTranscript([entry({}), entry({ id: 'u5', textMs: null, latencyMs: null })], 'json'),
+    ) as unknown[];
+    expect(parsed[0]).toMatchObject({ textMs: 1100, latencyMs: 1800 });
+    expect(parsed[1]).toMatchObject({ textMs: null, latencyMs: null });
   });
 
   it('writes plain text with language tags', () => {

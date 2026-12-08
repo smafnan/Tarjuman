@@ -1,11 +1,14 @@
 # Architecture
 
-Tarjuman is a small Node.js server and a browser application, in one TypeScript project.
+Tarjuman is a small Node.js server and a web application, in one TypeScript project. The web
+application runs in a browser, or on Windows in the desktop app's own window (see "The desktop
+app on Windows").
 
 ```
 src/shared/   contracts used by both sides: wire protocol, settings, REST shapes, languages
 src/server/   Fastify + WebSocket server: providers, fallback chains, per-call pipeline
 src/web/      React application: audio capture, speech segmentation, mixing, interface
+src/desktop/  Windows app (Electron): window, engine process, bridge, listening to one program
 ```
 
 ## The shape of the problem
@@ -425,32 +428,189 @@ running words were on screen.
 - Behind a reverse proxy the Host header no longer identifies the site, so `PUBLIC_ORIGIN`
   names the one origin requests may come from.
 
-### The installed app on Windows (`packaging/`, `launcher.ts`, `launch.ts`)
+## The desktop app on Windows (`src/desktop/`, `packaging/`)
 
-The installer (`npm run package`) ships the built app, its production packages and the Node
-that built it, and installs for one person without administrator rights. Its shortcuts run
-`Tarjuman.exe`, a small C# program compiled with the C# compiler built into Windows. It
-starts the bundled Node on `dist/server/launcher.js` without a window, and shows the
-launcher's message in a message box when it fails. It is a program of its own, not a node.exe
-patched to have no window, so the runtime keeps its publisher's signature.
+The page is the same one a browser shows. The desktop app (Electron) wraps it in a window of
+its own, runs the server for it, and adds what a browser page cannot do: listen to the sound
+of one program. Nothing in the page depends on it (see "The bridge").
 
-The launcher reads `.env` like the server, puts the keys in `%APPDATA%\Tarjuman` (an update
-or an uninstall keeps them) and asks `/api/health` whether a Tarjuman already answers on the
-port. `{ ok: true, app: 'tarjuman' }` tells it apart from another program. If one answers, it
-opens that page. Otherwise it starts the server detached and hidden with `--open
---exit-when-idle`, logs to `%LOCALAPPDATA%\Tarjuman\tarjuman.log`, and waits until it
-answers. The server ends itself five minutes after the last page closes (`IdleExit`): with
-no window, closing the browser is how a person ends Tarjuman. The installer stops the
-server of its own installation (matched by the runtime's path, never another Node) before
-an update and an uninstall. When VB-CABLE is missing, it offers to download it from
-VB-Audio's site and run its setup, which asks for administrator approval. A silent
-installation never installs the driver.
+### Processes
+
+| Process | Code                            | Job                                                                                                                                                                                           |
+| ------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| main    | `src/desktop/main.ts`           | The windows, the engine's life, the bridge, the permission rules. One instance: a second start brings the open window to the front.                                                           |
+| engine  | `src/desktop/server.ts`         | Tarjuman's server in an Electron utility process. It runs `startServer` from `src/server/start.ts`, which `src/server/index.ts` (the browser version) uses too. It listens on 127.0.0.1 only. |
+| page    | `src/web/`                      | The same React app as in a browser, in a sandboxed window, loaded from the engine.                                                                                                            |
+| helper  | `src/desktop/audio-helper/*.cs` | `TarjumanAudio.exe`, started per capture, and for one-off questions ("which programs play sound", "give the volume back").                                                                    |
+
+The main process sets the engine's environment (`serverEnvironment` in `paths.ts`), waits up
+to 30 seconds for its `ready` message, and writes what the engine prints to
+`tarjuman.log`; the log of the start before stays as `tarjuman.previous.log`. A start that
+fails is explained in a message box, because there is no console: port in use, port refused,
+an invalid setting. When the engine stops unexpectedly the app offers to start it again. On
+quit the main process first lets the captures give back their programs' volume, then asks
+the engine to close its connections.
+
+`paths.ts` decides where things are. Installed, keys and settings are in
+`%APPDATA%\Tarjuman` (where the browser version's installer put them, so an update keeps
+them), the log in `%LOCALAPPDATA%\Tarjuman`. Started from the project, the app uses the
+project's `.env` and `data` folder and a profile of its own. `TARJUMAN_DESKTOP_HOME=<folder>`
+moves everything into that folder, which is how the tests and a second copy stay apart.
+
+### Why the page comes from a fixed local address
+
+A page's settings (`localStorage`: languages, glossary, the chosen devices) belong to its address. A random port would start the app
+with nothing at every start. The engine therefore always listens on port 18797
+(`DEFAULT_DESKTOP_PORT`; `DESKTOP_PORT` changes it, and with it the address the settings
+belong to), and the window loads `http://127.0.0.1:18797/`. `serverEnvironment` also forces
+the host to 127.0.0.1 and removes `ACCESS_TOKEN`, `PUBLIC_ORIGIN` and `KEYS_WRITABLE`: a
+settings file written for a server cannot open the app to other computers.
+
+### The bridge (`src/shared/desktop.ts`, `preload.ts`, `src/web/src/desktop.ts`)
+
+`src/shared/desktop.ts` is the contract: `DesktopBridge` (list programs, start and stop a
+capture, change the program's volume, listen to capture events, tell the app that a call
+is running, tell it the page's theme), the capture request and events, the list of calling
+programs, and `pickCallProgram`. The preload script runs in an isolated world and exposes
+`window.tarjumanDesktop` with `contextBridge`, and only to a page served over `http:`, not to
+the empty window of the captions. The page reads it through `src/web/src/desktop.ts`; where
+it is missing (every browser) the page offers the browser's own ways of listening.
+
+Messages to the main process are accepted only from the main frame of the main window, at the
+app's own address, and a capture request is validated again there (the target is a file
+name, or "everything", and the volume a number). The sound itself cannot cross
+`contextBridge`, which copies values and cannot carry a `MessagePort`: the preload script
+posts a window message (`CAPTURE_PORT_MESSAGE`) to the page and transfers the port with it.
+
+### How a program's sound reaches speech detection
+
+```
+TarjumanAudio.exe ─ stdout: PCM16 mono, 48 kHz ─▶ main ─ MessagePort ─▶ page
+page: AudioWorklet pcm-source.js ─▶ MediaStreamDestination ─▶ the same capture as a microphone
+```
+
+1. The helper captures with Windows' "process loopback" (Windows 10 version 2004 or newer):
+   the sound of one program together with everything it started, and never Tarjuman's own
+   voice. "Everything this computer plays" is the same call with Tarjuman's process excluded.
+2. It writes 16-bit mono samples at 48 kHz to its standard output. The main process cuts the
+   byte stream into whole samples (a pipe may hand over half of one, which would turn speech
+   into noise) and posts them on a `MessagePort` that goes straight to the page, so the
+   sound does not pass through the page's main thread.
+3. `src/web/src/audio/appSource.ts` makes a `MediaStream` of it in an `AudioContext` at the
+   same rate. The worklet `src/web/public/worklets/pcm-source.js` plays what has arrived and
+   silence when nothing has: the pieces arrive unevenly, and nothing arrives while the program
+   is quiet, but speech detection counts samples to measure pauses. It keeps 80 ms in hand
+   and skips ahead when more than half a second has piled up. It is driven by the audio
+   clock, like everything on the capture path.
+4. The stream is an ordinary source: `excludesOwnAudio` is true, so the channel may use the
+   live engine, and nothing else in the pipeline knows where the sound came from. When the
+   program ends or the capture fails, the stream's track ends the way an unplugged device
+   does, with a message.
+
+### Turned down, not muted
+
+Measured on Windows 11: what a capture delivers is the program's sound after its own mixer
+volume and mute, and before the loudspeakers' volume. A muted program is silent for Tarjuman
+too. So the program is turned down in the Windows volume mixer (to the volume of "Volume of
+the call itself", 10 % by default, never below `APP_VOLUME_MIN`, 2 %), and the helper adds
+what was taken away back to the captured sound. The sound is floating point at that point, so
+nothing is lost. The recognizers hear the full level; the person hears the call quietly
+under the translation. A program that is muted by someone else is reported as such
+(`muted` event), and the page shows a warning, because nothing fails when a muted program is
+listened to.
+
+Windows remembers a program's volume after the program has ended, and nothing can change it
+while the program has no mixer entry. Measured: a volume set on the entry of a program that
+was just closed is accepted and has no effect; the next start of the program is still turned
+down. So giving the volume back has four layers:
+
+- A program is only kept turned down while its mixer entry is playing. The helper looks at
+  the entries of the program several times a second: a playing entry is turned down, a silent
+  one gets its own volume back at once. After a call has ended, nothing is turned down any
+  more, whatever happens next. (An entry that starts to play is at full volume for that
+  moment; the helper never raises captured sound past full scale, so nothing clips.)
+- On a normal stop the helper is asked to quit (not killed) and restores the volume first.
+  When the page reloads or its process dies, the main process stops every capture the same
+  way, and `before-quit` waits until every capture has restored its program.
+- Before it turns an entry down, the helper writes the entry's true volume into `volumes.txt`
+  (the first note of an entry is its true volume; a later one could be Tarjuman's own). A
+  note is only removed once the entry of a running program reports its own volume again.
+- What stays noted (the helper was killed, or the program was closed while it played) is
+  given back by `restore`, which the app runs at its start and every 20 seconds for as long
+  as something is noted, never while a capture runs: it gives back what is noted for
+  programs that have an entry, and keeps the notes of those that do not.
+
+### Which processes belong to which program
+
+A calling app is many processes. The helper looks at who started whom (`ProcessTree.RootOf`) and assigns each process that plays
+sound to its topmost ancestor that is not a launcher: `explorer.exe`, services, shells and
+terminals are launchers and end the climb. Process numbers are reused by Windows, so a
+"parent" that is younger than its child is not one. The known calling apps (`CALL_PROGRAMS`,
+passed with `--also`) are always themselves, whoever started them: a browser opens Zoom from a
+meeting link, an updater starts Discord. They are also listed while they have not played a
+sound yet. The capture then includes the root's whole process tree. One program that runs
+twice is offered once, and the instance that is playing is the one listened to.
+
+### The captions window
+
+The browser version floats the captions with Document Picture-in-Picture. In Electron that
+API answers but never shows a window, so the desktop app opens a window of its own. The page
+calls `window.open` with the name `tarjuman-captions`; the main process allows exactly that
+name at the app's own address and gives the new window its options: no frame (the captions
+draw their own bar to move and close it), always on top (at the level Windows gives screen savers), not in the
+taskbar, shown without taking the keyboard from the window the person is working in. Any
+other window the page opens is refused; an `https:` link goes to the person's browser. The positions of both windows are remembered (`windowState.ts`, `windows.json`); a saved
+position that is no longer on a screen, because a monitor was unplugged, is not used.
+
+### Security
+
+- The window has `contextIsolation` and `sandbox` on and `nodeIntegration` off; the
+  developer tools exist only when the app runs from the project.
+- Permissions are an allow-list, asked of the page's own address only: the microphone and
+  the device list (never a camera), speaker selection, the window placement the captions
+  need, and copying text (`policy.ts`). Everything else is refused.
+- The window cannot navigate away from the app's address, and `webview` is refused. The
+  engine's own checks of origin and `Host` (see "Transport and security") still apply.
+- The engine is a separate process that holds the keys; the page never sees them.
+- The packaged executable takes no orders from its environment. Its fuses are set so that it
+  cannot run as plain Node (`ELECTRON_RUN_AS_NODE`), reads no `NODE_OPTIONS`, accepts no
+  inspector switches, loads its code only from the archive `resources\app.asar`, and checks
+  that archive's integrity when it starts. `scripts/package.mjs` starts the packaged app once
+  with the integrity check on, and drops the check only if the app does not start with it.
+- The installer is not signed.
+
+### Packaging and the installer
+
+`npm run package` (`scripts/package.mjs`): build; stage `dist/` and the production packages
+(`npm ci --omit=dev`) in the temporary folder; refuse to go on if a staged file is a key or
+settings file or contains one of this computer's keys; draw the icon; pack with
+`@electron/packager` into an archive, with the audio helper and the icon next to it (Windows
+cannot start a program from inside an archive); set the fuses; start the packaged app once
+with offline fakes and ask it for its page; compile `packaging/tarjuman.iss` with Inno Setup 6.
+The installer installs for one person without administrator rights. Before an update or an
+uninstall it asks the running Tarjuman to close, so that programs get their volume back, and
+ends what still runs, matched by full path in the installation folder, never by name. It
+removes the Node runtime and `app` folder of the older browser version (2.0.x), which has the
+same application id, so that version is updated. When no virtual cable is found it offers to
+download VB-CABLE from VB-Audio and run its setup, which asks for administrator approval; a
+silent installation never installs the driver. An uninstall asks whether to remove the keys and
+settings in `%APPDATA%\Tarjuman`.
+
+### What replaced the launcher
+
+The browser version's installer used a small C# program (`Tarjuman.exe`) that started a
+bundled Node hidden, opened the browser, and let the server end itself five minutes after
+the last page closed. The desktop app has none of that: `Tarjuman.exe` is the app, there is
+no hidden server to find and end, the window is the page, the app ends with its window,
+and the single-instance lock takes the place of asking `/api/health` whether Tarjuman already
+runs. The flags `--open` and `--exit-when-idle` of `src/server/index.ts`, and
+`start-tarjuman.cmd` (`scripts/launch.mjs`), remain for the browser version.
 
 ## Decisions and their reasons
 
 | Decision                                                                       | Reason                                                                                                                                                                                                                                                                                                                                                         |
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Browser + virtual cable instead of a Teams bot                                 | A bot that receives call audio must be a C#/.NET service on Windows in Azure with tenant-admin consent. The browser route needs no permissions from anyone and costs nothing.                                                                                                                                                                                  |
+| Browser or desktop app + virtual cable instead of a Teams bot                  | A bot that receives call audio must be a C#/.NET service on Windows in Azure with tenant-admin consent. The browser route needs no permissions from anyone and costs nothing.                                                                                                                                                                                  |
 | Speech detection in the browser                                                | Saves quota and bandwidth, keeps silence away from recognizers, and makes endpointing tunable per user.                                                                                                                                                                                                                                                        |
 | Own segmenter on top of the VAD library                                        | The library has no maximum segment length and no adaptive pause, both essential for interpreting monologues.                                                                                                                                                                                                                                                   |
 | Multimodal model for Urdu recognition, with Whisper's text as a second opinion | Measured on recorded speech, the multimodal model alone wrote one Urdu utterance in five in the wrong script; with the second opinion word errors were 17.2 % (to German) and 16.7 % (to English) and it never left the script. Whisper is not an order of magnitude behind: the gap is smaller and the two complement each other. One call also replaces two. |
@@ -465,16 +625,19 @@ installation never installs the driver.
 | Hedged requests                                                                | A slow answer hurts a live conversation more than a failed one; a second request costs little.                                                                                                                                                                                                                                                                 |
 | Single package, shared contracts                                               | One install, one build, and the protocol cannot drift between client and server.                                                                                                                                                                                                                                                                               |
 | No database                                                                    | Settings live in the browser, keys in one file, transcripts only on screen until exported. Nothing to leak, nothing to migrate.                                                                                                                                                                                                                                |
+| Desktop app: listen to the program, turn it down                               | A screen share with system audio needs a dialog at every call and also carries other sounds; a second cable needs a second setup. Windows can hand over one program's sound, but only after its own volume, so the program is turned down rather than muted.                                                                                                   |
+| Desktop app: a fixed local address                                             | The page's settings and device choices belong to its address.                                                                                                                                                                                                                                                                                                  |
 
 ## Testing
 
-| Layer                                                    | How                                                                                                                                                                                                                                               |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Pure logic (segmenter, chain, filters, prompt, protocol) | Vitest unit tests                                                                                                                                                                                                                                 |
-| Providers                                                | Vitest with an injected `fetch`; the Edge voice against a local WebSocket stand-in; tokens against vectors from the reference implementation                                                                                                      |
-| Live engine                                              | Vitest: `LiveChannel` against a fake model with an injected clock (opening, replacing, stall, wrong language, rest, coverage); `LiveFeeder` and the PCM stream of `OutputBus` as pure logic; the real WebSocket provider against a local stand-in |
-| Sentences sent ahead, second opinion                     | Vitest: `Segmenter` (the ahead offer), `InterpreterSession` (commit, cancel, opinion), recognizer prompts                                                                                                                                         |
-| Server                                                   | Vitest against the real app on a real socket, with mock providers                                                                                                                                                                                 |
-| Everything together                                      | Playwright: real Chromium, recorded German speech as the microphone, mock providers                                                                                                                                                               |
-| Real providers                                           | `npm run doctor` (including one live session), with your keys                                                                                                                                                                                     |
-| Quality and speed against the real services              | `npm run bench`, see [scripts/bench/README.md](../scripts/bench/README.md)                                                                                                                                                                        |
+| Layer                                                    | How                                                                                                                                                                                                                                                             |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pure logic (segmenter, chain, filters, prompt, protocol) | Vitest unit tests                                                                                                                                                                                                                                               |
+| Providers                                                | Vitest with an injected `fetch`; the Edge voice against a local WebSocket stand-in; tokens against vectors from the reference implementation                                                                                                                    |
+| Live engine                                              | Vitest: `LiveChannel` against a fake model with an injected clock (opening, replacing, stall, wrong language, rest, coverage); `LiveFeeder` and the PCM stream of `OutputBus` as pure logic; the real WebSocket provider against a local stand-in               |
+| Sentences sent ahead, second opinion                     | Vitest: `Segmenter` (the ahead offer), `InterpreterSession` (commit, cancel, opinion), recognizer prompts                                                                                                                                                       |
+| Server                                                   | Vitest against the real app on a real socket, with mock providers                                                                                                                                                                                               |
+| Everything together                                      | Playwright: real Chromium, recorded German speech as the microphone, mock providers                                                                                                                                                                             |
+| The desktop app                                          | Vitest: where files go, permissions and addresses, window positions, the helper's answers and the byte stream. Playwright (`npm run test:desktop`): the built app with mock providers, its window, the captions window, listening to a program with real sound. |
+| Real providers                                           | `npm run doctor` (including one live session), with your keys                                                                                                                                                                                                   |
+| Quality and speed against the real services              | `npm run bench`, see [scripts/bench/README.md](../scripts/bench/README.md)                                                                                                                                                                                      |

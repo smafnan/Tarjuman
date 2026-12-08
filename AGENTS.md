@@ -3,25 +3,28 @@
 Tarjuman is a live voice interpreter used alongside Microsoft Teams calls: what you say
 (Urdu) is spoken to the other side in German, what they say is spoken to you in Urdu, and
 both are shown as captions (plus English). A Node server talks to free-tier speech and
-translation providers; a browser app captures audio, detects speech, and plays the result
-to a virtual microphone and to your headphones.
+translation providers; a web app captures audio, detects speech, and plays the result
+to a virtual microphone and to your headphones. It runs in a browser, or on Windows in its own
+window as a desktop app (Electron) that can also listen to one calling program directly.
 
 Start with `README.md` and `docs/ARCHITECTURE.md`.
 
 ## Layout
 
-| Path                     | What lives there                                                                                 |
-| ------------------------ | ------------------------------------------------------------------------------------------------ |
-| `src/shared/`            | Wire protocol, settings, REST contracts, language registry. No dependencies.                     |
-| `src/server/providers/`  | One file per provider, the provider interfaces (`types.ts`) and the fallback chain (`chain.ts`). |
-| `src/server/pipeline/`   | Per-call logic: ordering, hallucination filter, speech chunking, conversation memory.            |
-| `src/server/http/`       | Fastify app, WebSocket transport, validation, origin checks.                                     |
-| `src/server/services.ts` | Composition root: which providers exist, their order, their keys.                                |
-| `src/web/src/audio/`     | Capture, speech segmentation, output buses.                                                      |
-| `src/web/src/app/`       | The controller: the only writer of the store.                                                    |
-| `src/web/src/ui/`        | React components. Read the store, call the controller, nothing else.                             |
-| `tests/e2e/`             | Playwright tests against the real server with mock providers.                                    |
-| `packaging/`             | The Windows installer script and the launcher behind its shortcuts (`npm run package`).          |
+| Path                     | What lives there                                                                                                |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `src/shared/`            | Wire protocol, settings, REST contracts, language registry. No dependencies.                                    |
+| `src/server/providers/`  | One file per provider, the provider interfaces (`types.ts`) and the fallback chain (`chain.ts`).                |
+| `src/server/pipeline/`   | Per-call logic: ordering, hallucination filter, speech chunking, conversation memory.                           |
+| `src/server/http/`       | Fastify app, WebSocket transport, validation, origin checks.                                                    |
+| `src/server/services.ts` | Composition root: which providers exist, their order, their keys.                                               |
+| `src/web/src/audio/`     | Capture, speech segmentation, output buses.                                                                     |
+| `src/web/src/app/`       | The controller: the only writer of the store.                                                                   |
+| `src/web/src/ui/`        | React components. Read the store, call the controller, nothing else.                                            |
+| `tests/desktop/`         | Playwright tests of the built desktop app with mock providers (`npm run test:desktop`).                         |
+| `tests/e2e/`             | Playwright tests against the real server with mock providers.                                                   |
+| `src/desktop/`           | The Windows app: main process, the engine (the server in a utility process), the bridge, the audio helper (C#). |
+| `packaging/`             | The installer script (Inno Setup). `scripts/package.mjs` packs the app around it (`npm run package`).           |
 
 ## Rules that keep it healthy
 
@@ -39,6 +42,8 @@ Start with `README.md` and `docs/ARCHITECTURE.md`.
 - **Never log meeting content or keys.** Transcripts are logged only with `LOG_TRANSCRIPTS=1`.
 - **No third-party assets at run time**: fonts, the speech-detection model and the ONNX
   runtime are bundled.
+- **The page reaches the desktop app only through `window.tarjumanDesktop`**, as declared in
+  `src/shared/desktop.ts`, and works without it: in a browser the bridge does not exist.
 - Comments say why, not what. No placeholders or TODOs in committed code.
 
 ## Authorship
@@ -59,8 +64,11 @@ npm run check      # typecheck + lint + unit tests
 npm run test:e2e   # browser tests (builds first, uses mock providers); once: npx playwright install chromium
 npm run doctor     # test every configured provider with one real request
 npm run build && npm start
+npm run desktop    # build, then the desktop app (Electron) from the project
+npm run desktop:mock # the same with offline fakes instead of providers
+npm run test:desktop # tests of the desktop app (builds first)
 npm run start:mock # the built server with offline fakes instead of providers
-npm run package    # Windows: release/Tarjuman-Setup-<version>.exe (needs Inno Setup 6)
+npm run package    # Windows: release/Tarjuman-Setup-<version>.exe (needs Inno Setup 6, x64)
 ```
 
 `npm run start:mock` (or `TARJUMAN_MOCK=1` in `.env`) replaces all providers with offline

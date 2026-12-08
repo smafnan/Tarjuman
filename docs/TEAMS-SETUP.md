@@ -13,7 +13,14 @@ For Zoom, Google Meet, Webex, Slack, Discord, WhatsApp and other apps see
 
 ![The setup guide in the app](images/setup-guide.png)
 
-Use **Chrome** (version 141 or newer is best) on a computer. Edge works for most of it.
+Tarjuman comes in two forms, and each step below says which one it is for:
+
+- **The desktop app** (Windows): installed with one setup file, in a window of its own. It
+  listens to the Teams desktop app directly, with nothing to share. See
+  [the README](../README.md#windows-the-desktop-app) for installing it.
+- **The browser version** (any system): a page in **Chrome** (version 141 or newer is best)
+  or Edge, started with `npm start`.
+
 Wear **headphones**.
 
 ---
@@ -22,6 +29,10 @@ Wear **headphones**.
 
 A virtual cable is a pretend sound device with two ends: what one program plays into it,
 another program can record from it.
+
+The setup file of the desktop app offers to download and install VB-CABLE when none is found
+(Windows asks for administrator approval, and needs a restart afterwards). The steps below
+are for installing it yourself, and for macOS and Linux.
 
 ### Windows
 
@@ -89,7 +100,9 @@ its own microphone setting, separate from the desktop app's: set the cable in th
 you use (and allow the microphone for teams.microsoft.com in Chrome's site controls), even if
 the desktop app is already set up.
 
-The rule: Tarjuman plays into _CABLE Input_, Teams listens to _CABLE Output_.
+The rule: Tarjuman plays into _CABLE Input_, Teams listens to _CABLE Output_. In the desktop
+app, the translated voice is sent to the cable by itself the first time one is found, and a
+notice says so; only Teams' side is left to set.
 
 - **Microphone**: the cable's recording end, i.e. _CABLE Output_, _BlackHole 2ch_ or
   _Tarjuman-Mic-Source_.
@@ -113,9 +126,34 @@ It is at 0 % by default, so you do not hear your own translation.
 
 ## 3. Let Tarjuman hear the other side
 
-Pick the option that matches how you run Teams.
+Pick the option that matches how you run Teams and Tarjuman.
 
-### A. Teams in a browser tab (simplest, works on every system)
+### Desktop app: the Teams desktop app, heard directly
+
+This route has been tested with the sound of other programs, not yet in a real Teams call.
+
+1. **In Tarjuman** (_They speak_ → **Devices and voice**): _Listen to_ is **A program** (the
+   default in the desktop app) and _Program that plays the call_ is **Automatic**, which
+   picks the first known calling app that runs, here Teams (`ms-teams.exe`; the classic Teams,
+   `teams.exe`, is known too). To name it yourself, choose _Microsoft Teams_ in the list.
+2. **In Teams** (Settings → Devices): _Microphone_ = **CABLE Output**. The _Speaker_ stays your
+   headset. Noise suppression and voice isolation as in step 2.
+3. Join the call, then press **Capture their audio**. There is nothing to share.
+
+While Tarjuman listens, it turns Teams down in the Windows volume mixer (to 10 % by default,
+set under _Advanced → Volume of the call itself_, never below 2 %) so that the call does
+not talk over the translation. Teams is only turned down while it plays: it gets its volume
+back as soon as the call falls silent, and when you stop. The
+level Tarjuman hears is not lowered. Do not mute Teams in the volume mixer: a muted program is
+silent for Tarjuman too, and the app warns you when it finds Teams muted. Listening to one
+program needs Windows 10 version 2004 or newer.
+
+The captions can float above the call: _Float captions_ opens a small window that stays on
+top of other windows.
+
+The options below are for the browser version.
+
+### A. Browser version: Teams in a browser tab (simplest, works on every system)
 
 1. Join the meeting at <https://teams.microsoft.com> in a Chrome tab.
 2. In Tarjuman, _They speak_ → **Devices and voice** → _Listen to_ should be **Browser tab
@@ -132,7 +170,7 @@ voice (_Original voice volume_, 10 % by default), lower still while the translat
 spoken. You then hear the call only through Tarjuman. Switch the mute off to hear the Teams
 tab directly; it takes effect the next time you capture.
 
-### B. Teams desktop app on Windows
+### B. Browser version: Teams desktop app on Windows
 
 1. Press **Capture their audio**.
 2. Choose **Entire screen** and tick **Also share system audio**.
@@ -144,7 +182,7 @@ translation plays"). Keep notification sounds and music off.
 
 This option is not available on Linux, and on macOS only from version 14.2.
 
-### C. Any system, most reliable: a second virtual cable
+### C. Browser version: a second virtual cable (most reliable on any system)
 
 1. Install a second cable (Windows: _VB-Audio Hi-Fi Cable_ or _VB-CABLE A+B_; macOS:
    `brew install blackhole-16ch`; Linux: a second null sink with remap source).
@@ -190,25 +228,32 @@ No sharing dialog, nothing to re-approve at every call, and no way for sounds to
 
 Keep the Tarjuman window open (it may be behind Teams, but do not minimise it or close
 the tab), and choose _Allow while visiting the site_ when Chrome asks about the microphone.
+In the desktop app the window may stay behind Teams; closing it asks first while a call is
+being interpreted, and quitting ends the interpretation.
 
 ---
 
 ## If something does not work
 
-| Symptom                                                         | Cause and fix                                                                                                                                                                                                          |
-| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tarjuman hears the call in Chrome, but the others hear nothing  | Teams in the browser has its own microphone setting. Choose _CABLE Output_ in the Teams tab and allow the microphone for the site in Chrome.                                                                           |
-| Tarjuman hears its own translation instead of the others        | Tarjuman's microphone is "System default", which became the cable. Choose your real microphone by name under _You speak_ → Devices and voice.                                                                          |
-| The Teams microphone level does not move during the test phrase | "Translated voice goes to" is not the cable, or the Teams microphone is not the cable's other end. On Windows the pair is _CABLE Input_ (Tarjuman) ↔ _CABLE Output_ (Teams).                                           |
-| The others hear a chopped or robotic voice                      | Teams noise suppression or voice isolation. Set them to Low/Off as above.                                                                                                                                              |
-| The others hear the translation twice or with echo              | Your real microphone is still selected in Teams, or you use loudspeakers. Select the cable in Teams and wear headphones.                                                                                               |
-| "Nothing to listen to: the share did not include audio"         | The audio box in the sharing dialog was not ticked. Capture again.                                                                                                                                                     |
-| Tarjuman translates its own Urdu voice back into German         | The translated voice reaches your microphone. Wear headphones, or switch off _Settings → Audio → I am using headphones_.                                                                                               |
-| German and Urdu voices overlap                                  | Check that _Mute the captured tab itself_ is on (option A; capture again after switching it), lower _Original voice volume_, or use option C.                                                                          |
-| No device names in the lists                                    | Press _Show device names_ and allow the microphone.                                                                                                                                                                    |
-| It stops when I switch to the Teams window                      | The Tarjuman window was minimised, or the tab was discarded. Keep it open in its own window.                                                                                                                           |
-| "Translated speech cannot be played: the audio device stopped." | The device behind "Translated voice plays on" or "Translated voice goes to" was unplugged or switched off (a headset, for example). Connect it again, or choose another one, and press **Resume audio** in the banner. |
-| Where are the device, voice and Advanced controls?              | In a side sheet: press **Devices and voice** in _You speak_ or _They speak_ at the top of the window.                                                                                                                  |
-| Holding Space does nothing for push-to-talk                     | Space works only while the Tarjuman window has focus. Click the Tarjuman window first; with Teams in front the key goes to Teams.                                                                                      |
-| You hear no translation of what the others say                  | If the Windows default output is the cable, the translation goes there. Set **Translated voice plays on** to your headphones.                                                                                          |
-| After a Windows update the cable is gone                        | Reinstall VB-CABLE as administrator and restart.                                                                                                                                                                       |
+| Symptom                                                                      | Cause and fix                                                                                                                                                                                                                                        |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tarjuman hears the call in Chrome, but the others hear nothing               | Teams in the browser has its own microphone setting. Choose _CABLE Output_ in the Teams tab and allow the microphone for the site in Chrome.                                                                                                         |
+| Tarjuman hears its own translation instead of the others                     | Tarjuman's microphone is "System default", which became the cable. Choose your real microphone by name under _You speak_ → Devices and voice.                                                                                                        |
+| The Teams microphone level does not move during the test phrase              | "Translated voice goes to" is not the cable, or the Teams microphone is not the cable's other end. On Windows the pair is _CABLE Input_ (Tarjuman) ↔ _CABLE Output_ (Teams).                                                                         |
+| The others hear a chopped or robotic voice                                   | Teams noise suppression or voice isolation. Set them to Low/Off as above.                                                                                                                                                                            |
+| The others hear the translation twice or with echo                           | Your real microphone is still selected in Teams, or you use loudspeakers. Select the cable in Teams and wear headphones.                                                                                                                             |
+| "Nothing to listen to: the share did not include audio"                      | The audio box in the sharing dialog was not ticked. Capture again.                                                                                                                                                                                   |
+| Tarjuman translates its own Urdu voice back into German                      | The translated voice reaches your microphone. Wear headphones, or switch off _Settings → Audio → I am using headphones_.                                                                                                                             |
+| German and Urdu voices overlap                                               | Check that _Mute the captured tab itself_ is on (option A; capture again after switching it), lower _Original voice volume_, or use option C.                                                                                                        |
+| No device names in the lists                                                 | Press _Show device names_ and allow the microphone.                                                                                                                                                                                                  |
+| It stops when I switch to the Teams window                                   | The Tarjuman window was minimised, or the tab was discarded. Keep it open in its own window.                                                                                                                                                         |
+| "Translated speech cannot be played: the audio device stopped."              | The device behind "Translated voice plays on" or "Translated voice goes to" was unplugged or switched off (a headset, for example). Connect it again, or choose another one, and press **Resume audio** in the banner.                               |
+| Where are the device, voice and Advanced controls?                           | In a side sheet: press **Devices and voice** in _You speak_ or _They speak_ at the top of the window.                                                                                                                                                |
+| Holding Space does nothing for push-to-talk                                  | Space works only while the Tarjuman window has focus. Click the Tarjuman window first; with Teams in front the key goes to Teams.                                                                                                                    |
+| You hear no translation of what the others say                               | If the Windows default output is the cable, the translation goes there. Set **Translated voice plays on** to your headphones.                                                                                                                        |
+| After a Windows update the cable is gone                                     | Reinstall VB-CABLE as administrator and restart.                                                                                                                                                                                                     |
+| Desktop app: "No calling app is running" or "Microsoft Teams is not running" | Start Teams, join the call, then press **Capture their audio** again.                                                                                                                                                                                |
+| Desktop app: Teams is muted in the Windows volume mixer (the app says so)    | Unmute it in the volume mixer: right-click the loudspeaker in the taskbar → Open volume mixer. A muted program is silent for Tarjuman too.                                                                                                           |
+| Desktop app: the call sounds quiet after Tarjuman was closed by force        | Tarjuman had turned Teams down and could not give the volume back (it was ended by force, or Teams was closed in the middle of a call). Open Tarjuman (it gives the volume back once Teams plays again), or raise Teams in the Windows volume mixer. |
+| Desktop app: nothing is heard although the call talks                        | "Automatic" may have picked another calling app that runs. Choose Microsoft Teams by name under _They speak_ → Devices and voice, or **Everything this computer plays**.                                                                             |
+| Desktop app: others hear nothing                                             | Teams' microphone is not _CABLE Output_ (Settings → Devices), or Tarjuman's "Translated voice goes to" is not _CABLE Input_.                                                                                                                         |

@@ -22,6 +22,10 @@ on free tiers; nothing to pay for a proof of concept.
   the sentence engine speaks instead, without anything to switch.
 - **Only the people who want it need it.** It runs on your computer next to the calling app.
   The other participants install nothing.
+- **A Windows app or a browser page.** On Windows it installs as an app that listens to the
+  calling program itself (the Teams desktop app, Zoom and others), with no screen share and
+  no second cable. Everywhere else, and on Windows if you prefer, it runs as a page in Chrome
+  or Edge.
 
 > **Status: proof of concept.** The pipeline, the browser audio engine and the interface
 > are covered by automated tests, including a real browser listening to recorded speech.
@@ -33,33 +37,102 @@ on free tiers; nothing to pay for a proof of concept.
 
 ## Quick start
 
-### Windows: one installer
+### Windows: the desktop app
 
-`Tarjuman-Setup-<version>.exe` holds everything Tarjuman needs, its own Node runtime
-included: nothing else to download, and no administrator rights. Run it, start Tarjuman
-from the Start menu or the desktop, and the app opens in your browser at
-**http://localhost:8797**. Use Chrome or Edge: they can share a tab's audio. Then continue
-with step 1 below.
+On Windows, Tarjuman can be installed as an app. `Tarjuman-Setup-<version>.exe` is one file
+that holds everything: no Node.js, no browser and no administrator rights are needed. There
+is no download page: you build the file from this repository with `npm run package` (see
+[Development](#development)) and find it in `release\`.
 
-- When no virtual audio cable is installed, setup offers to download and install VB-CABLE
-  (made by VB-Audio, donationware, [www.vb-cable.com](https://vb-cable.com)). That step
-  asks for administrator approval, and Windows needs a restart afterwards.
-- Keys are not part of the installer: everyone adds their own free keys on the first start.
-  They are saved in `%APPDATA%\Tarjuman` and survive updates and uninstalling.
-- Tarjuman runs in the background without a window and ends by itself five minutes after
-  the last Tarjuman page closes. Starting it while it runs just opens the page.
-- Settings such as the port go in `app\.env` in the installation folder
-  (`%LOCALAPPDATA%\Programs\Tarjuman`); an update keeps that file. The log of the last start
-  is `%LOCALAPPDATA%\Tarjuman\tarjuman.log`.
-- The installer is not code-signed. Windows SmartScreen says "Windows protected your PC":
-  choose _More info_ → _Run anyway_. Some company computers do not run unsigned programs.
+Run it and start Tarjuman from the Start menu or the desktop. It opens in its own window.
+There is no address to open and no server to start; the server runs inside the app. It
+installs for your user account in `%LOCALAPPDATA%\Programs\Tarjuman`, and an installation of
+the older browser version (2.0.x) is updated by it: its settings file (`app\.env` in the
+installation, with a proxy or model names) moves to `%APPDATA%\Tarjuman\.env`, and your keys
+stay where they are.
 
-The installer is built from this repository with `npm run package` (see
-[Development](#development)).
+**First start**
+
+1. **Add a free key.** Settings → API keys: a [Groq key](https://console.groq.com/keys) or a
+   [Google AI Studio key](https://aistudio.google.com/apikey) (Gemini). Neither needs a credit
+   card, and one of the two is enough to understand speech. Keys are not part of the setup
+   file: everyone adds their own.
+2. **The virtual cable is chosen by itself.** The first time the app finds a virtual audio cable
+   (VB-CABLE is the usual one) while no output was chosen, it sends the translated voice to it
+   and says so in a notice. It does this once; what you choose afterwards stays. Setup offers to install VB-CABLE when none is found (see the limits below).
+3. **Set the calling app's microphone once.** In Teams (Settings → Devices) or the app your
+   call is in, choose **CABLE Output** as the microphone. The other side then hears the
+   translation. Details per app: [docs/CALL-APPS.md](docs/CALL-APPS.md) and, for Teams,
+   [docs/TEAMS-SETUP.md](docs/TEAMS-SETUP.md).
+
+Wear headphones, then press **Start microphone** and **Capture their audio**.
+
+**How it hears the call.** The desktop app listens to the calling program itself. There is
+no screen share and no second virtual cable. Under _They speak_ → **Devices and voice**,
+_Listen to_ is **A program**, and _Program that plays the call_ is:
+
+- **Automatic**, the default: the first known calling app that is running (Teams, Zoom,
+  Webex, Slack, Discord, WhatsApp, Skype, Telegram or Signal, in about that order; one that
+  is playing sound before one that is silent).
+- A program from the list, by name. For a call in a browser, choose the browser: it is in
+  the list while it plays sound. Tarjuman then hears everything that browser plays, so keep
+  other tabs quiet.
+- **Everything this computer plays**, as the last resort: every sound except Tarjuman's own
+  voice, so other sounds are interpreted too.
+
+**The calling program is turned down while Tarjuman listens.** Windows hands over a program's
+sound after the program's own volume, so a muted program would be silent for Tarjuman too.
+Tarjuman therefore turns the program down in the Windows volume mixer (to 10 % by default,
+_Advanced → Volume of the call itself_, never below 2 %) and raises what it hears by the
+same amount, so the recognizers get the full level. The program is only turned down while
+it plays: it gets its volume back as soon as it falls silent (the call ended) and when you
+stop. If Tarjuman was ended by force, or the program was closed in the middle of a call,
+Windows keeps the low volume; Tarjuman gives it back the next time it runs and the program
+plays. "Everything this computer plays" is not turned down.
+
+**Floating captions** (_Float captions_ above the conversation) open as a small window
+without a frame that stays on top of other windows and does not take the keyboard from the
+window you are in. Drag it by its bar. It remembers its
+place.
+
+**Closing the window** while a call is being interpreted asks first. Starting Tarjuman again
+while it runs brings the open window to the front.
+
+**Where things are**
+
+| What                                               | Where                                                                |
+| -------------------------------------------------- | -------------------------------------------------------------------- |
+| Keys                                               | `%APPDATA%\Tarjuman\keys.json` (readable by your account only)       |
+| Optional settings                                  | `%APPDATA%\Tarjuman\.env`, the names of [.env.example](.env.example) |
+| The page's settings (languages, devices, glossary) | `%APPDATA%\Tarjuman\profile`                                         |
+| Window positions, volumes still owed               | `%APPDATA%\Tarjuman\windows.json` and `volumes.txt`                  |
+| Log of the last start, and the one before          | `%LOCALAPPDATA%\Tarjuman\tarjuman.log` and `tarjuman.previous.log`   |
+
+`PORT`, `HOST`, `ACCESS_TOKEN` and `PUBLIC_ORIGIN` in that `.env` are ignored: the app's
+server listens on this computer only, on port 18797 (`DESKTOP_PORT` changes it; the app's
+settings belong to the port).
+
+**Uninstalling**: Settings → Apps → Installed apps → Tarjuman. The uninstaller asks whether to
+remove your keys and settings as well; answer No to keep them for a later installation. The
+log is removed either way.
+
+**Limits, plainly**
+
+- The setup file is not signed. Windows SmartScreen says "Windows protected your PC": choose
+  _More info_ → _Run anyway_. Some company computers do not run unsigned programs.
+- The virtual cable is a separate driver, VB-CABLE by VB-Audio (donationware,
+  [vb-cable.com](https://vb-cable.com)). Setup can offer to download and install it, but it
+  cannot contain it: Windows asks for administrator approval and needs a restart afterwards. A
+  silent installation never installs it.
+- Listening to one program needs Windows 10 version 2004 or newer. On an older Windows the app
+  still runs, and you choose **Audio device** (a second virtual cable) as in the browser.
+- The desktop app is for Windows (64-bit). On macOS and Linux the browser version remains.
+- The desktop app does not take over the settings of the browser version: it starts with its
+  own, because settings belong to the address a page is opened from.
 
 ### From the source (any system)
 
-You need [Node.js](https://nodejs.org) 22.13 or newer and Chrome (or Edge) on a computer.
+This is the browser version. It also runs on Windows, next to the desktop app. You need [Node.js](https://nodejs.org) 22.13 or newer and Chrome (or Edge) on a computer.
 
 ```bash
 npm install
@@ -127,7 +200,8 @@ flowchart LR
   live -. "Urdu speech" .-> hp
 ```
 
-The browser listens, and a small neural network (Silero VAD, running locally) decides
+The page listens (in the desktop app the window shows the same page, and the calling program's
+sound reaches it from the app), and a small neural network (Silero VAD, running locally) decides
 where each sentence ends. Only speech leaves your computer. Two engines can interpret it:
 
 - **Sentence.** The server sends each sentence to speech recognition, translation and a
@@ -262,6 +336,14 @@ result files.
 - **Fill in the glossary** (Settings → Languages & style) with the names of people,
   products and projects. It fixes most "wrong word" problems.
 - **Describe the meeting** in one sentence in the same place. It helps with jargon.
+- **Float the captions over the call.** _Float captions_ above the conversation opens a small
+  window that stays on top of every other window (Chrome and Edge), so what the other side
+  said can be read while Teams is in front. It shows captions only; close it like any window.
+  In the desktop app it is a window of the app, without a frame.
+- **The small time under each translation** counts from the end of the sentence: first how
+  long until the translated text was there, then, where the sentence voice spoke it, how
+  long until that voice started. A line the live voice spoke says _live voice_ instead; on a
+  live side, a voice time there means the sentence voice had to step in.
 - **Push-to-talk** (_You speak_ → Devices and voice → Advanced) avoids interpreting side conversations. Hold
   Space to talk. It works only while the Tarjuman window has focus: holding Space while
   Teams is in front sends the key to Teams.
@@ -280,13 +362,16 @@ result files.
   provider lists in [docs/PROVIDERS.md](docs/PROVIDERS.md) keep audio away from Google entirely.
 - **Google's terms** require its paid tier for applications offered to users in the EEA,
   the UK and Switzerland. Leave the Gemini key out, or enable billing on it, if that applies to you.
-- **API keys** saved from the app are stored in `data/keys.json`, which only your own
-  account can read (file mode 0600 on Linux and macOS, an access-control list on Windows).
+- **API keys** saved from the app are stored in `data/keys.json` (in the installed Windows
+  app: `%APPDATA%\Tarjuman\keys.json`), which only your own account can read (file mode
+  0600 on Linux and macOS, an access-control list on Windows).
 - **The keyless voice** uses the endpoint the Edge browser uses for "Read aloud". It is not
   an official public API and may stop working without notice. For regular use add an
   Azure AI Speech key: same voices, supported API, free tier of 0.5 million characters a month.
 - **VB-CABLE** (the usual virtual cable on Windows) is donationware; its licence asks
   companies to pay what they consider fair. BlackHole on macOS is free.
+- **The desktop app turns the calling program down** in the Windows volume mixer while it
+  plays, and gives its volume back when it falls silent and when you stop (see [Windows: the desktop app](#windows-the-desktop-app)).
 - **Free tiers are small.** Expect roughly one to three hours of conversation a day before
   limits bite, depending on the providers. The three service dots at the top (speech
   recognition, translation, voice) turn amber when a step is cooling down; click them to
@@ -306,6 +391,11 @@ Verified by automated tests (`npm run check`, `npm run test:e2e`):
   simulated clock and a fake model, and the browser side that feeds it.
 - The fallback chain (cooldowns, budgets, hedged requests), the hallucination filter,
   prompt parsing, and the request each provider sends, against recorded response shapes.
+- The desktop app's rules without a window: where it keeps its files, which permissions and
+  addresses its page may use, window positions, and how the audio helper's answers are read
+  (unit tests). `npm run test:desktop` starts the built app with the offline fakes: it checks
+  the window, the captions window, and listening to one program with real sound played by the
+  test.
 - Playback, device changes and reconnects in the browser, against stand-ins for the audio
   and network interfaces whose behaviour was measured in Chromium first.
 - The Edge voice protocol against a local stand-in service, with authentication tokens
@@ -326,6 +416,14 @@ Not verified:
 
 - A real call in each calling app with a virtual cable on your operating system. The
   measurements above are read-aloud recordings, not a conversation.
+- Listening to the Teams desktop app in a real Teams call. The route has been tested with the
+  sound of other programs (a media player and a Chromium browser, which plays sound the way
+  the Teams app does), and a recording played that way was written down word for word by the
+  real recognizer; it has not yet been tested with Teams itself.
+- Installing with the setup file, updating an installed 2.0.x and uninstalling. `npm run
+package` starts the packaged app once before it compiles the installer; the installer
+  itself has not been run yet. Whether the captions window stays above a full-screen call has
+  not been tried either.
 - How the free tiers behave over a whole working day. The live model's concurrency limit
   is not published, and reports from autumn 2026 describe stalls; the sentence engine takes
   over in that case.
@@ -341,9 +439,18 @@ npm run check        # type-check, lint, unit and integration tests
 npx playwright install chromium   # once, before the first browser test
 npm run test:e2e     # browser tests (builds first)
 npm run build && npm run start:mock   # offline fakes instead of real providers
+npm run desktop      # build, then the desktop app from the project (Windows)
+npm run desktop:mock # the same with offline fakes instead of real providers
+npm run test:desktop # tests of the desktop app: builds, then starts it
 ```
 
 `start:mock` works in every shell. You can also put `TARJUMAN_MOCK=1` in `.env`.
+
+Started from the project, the desktop app uses the project's `.env` and `data` folder, like
+`npm start`, and a profile of its own, so it can run next to the installed app. With
+`TARJUMAN_DESKTOP_HOME=<folder>` set, it keeps everything (profile, data, logs, window
+positions) in that one folder: for tests and for a second copy. Set it with an npm script or
+a Node script, not `NAME=value command`, which does not work in every shell.
 
 `http://localhost:5173/?demo=1` shows the interface with sample data and no server.
 Configuration is described in [.env.example](.env.example); conventions for contributors
@@ -358,21 +465,26 @@ must be set to the address people open.
 npm run package      # release/Tarjuman-Setup-<version>.exe
 ```
 
-It needs Windows, an x64 Node 22.13 or newer (the Node that runs the command is the one the
-installer ships), [Inno Setup 6](https://jrsoftware.org/isinfo.php)
-(`winget install --id JRSoftware.InnoSetup -e --scope user`) and the Playwright browser,
-which draws the icon. The files are staged in the temporary folder, outside the repository,
-so the packaged app cannot load a package from the repository's `node_modules` by accident.
-The script refuses to build when a staged file is a settings or key file or contains one
-of this computer's keys. `--stage-only` stops before the installer; `--skip-build` uses
-the current `dist/`.
+It needs Windows on an x64 processor, Node.js 22.13 or newer,
+[Inno Setup 6](https://jrsoftware.org/isinfo.php)
+(`winget install --id JRSoftware.InnoSetup -e --scope user`, or set `ISCC` to the path of
+`ISCC.exe`) and the Playwright browser, which draws the icon (`npx playwright install
+chromium`). No separate Node runtime is bundled: the installer holds Electron, which runs
+Tarjuman's own server too.
 
-The installer script is [packaging/tarjuman.iss](packaging/tarjuman.iss), and the launcher
-behind the shortcuts is [packaging/Tarjuman.cs](packaging/Tarjuman.cs). The launcher starts
-`dist/server/launcher.js` with the bundled Node and shows a message box when it fails. The
-launcher script either opens the page of a Tarjuman that already runs, or starts the
-server in the background with `--open --exit-when-idle`. `BROWSER=none` starts without
-opening a page, for tests.
+The script builds the app, stages it in the temporary folder (outside the repository, so the
+packaged app cannot load a package from the repository's `node_modules` by accident), and
+refuses to go on when a staged file is a settings or key file or contains one of this
+computer's keys. It packs the app with Electron into one archive, locks the executable
+against being started as plain Node or with debugging switches, starts the packaged app once
+with offline fakes to see that it answers with its page, and only then compiles the installer
+with [packaging/tarjuman.iss](packaging/tarjuman.iss). `--stage-only` stops after staging;
+`--skip-build` uses the current `dist/`.
+
+The installer script also offers VB-CABLE when none is installed (it downloads the driver
+from VB-Audio, never in a silent installation), stops a running Tarjuman before an update
+or an uninstall, and asks at the end of an uninstall whether to remove keys and settings.
+How the app is built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-desktop-app-on-windows).
 
 ### Docker
 
@@ -386,21 +498,26 @@ volume.
 
 ## Troubleshooting
 
-| Symptom                                                          | What to do                                                                                                                                                                                                                                                                                       |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| "Speech recognition needs a free API key"                        | Add a Groq or a Gemini key under Settings → API keys.                                                                                                                                                                                                                                            |
-| A provider shows FAIL in `npm run doctor` with "model not found" | The provider retired that model. Set a current one in `.env` (see `.env.example`, section Models).                                                                                                                                                                                               |
-| The other side hears nothing                                     | "Translated voice goes to" must be the virtual cable, and the call app's microphone its other end. Use "Play a test phrase" in the setup guide and watch the call app's microphone level.                                                                                                        |
-| The other side hears a chopped voice                             | In the call app, set noise suppression to Low or Off and turn voice isolation off (names per app: [docs/CALL-APPS.md](docs/CALL-APPS.md)).                                                                                                                                                       |
-| Nothing happens when they speak                                  | When sharing, the "Also share tab audio" box must be ticked. Stop and capture again.                                                                                                                                                                                                             |
-| You hear the original and the translation on top of each other   | Check that "Mute the captured tab itself" is on (They speak → Devices and voice → Advanced; it is by default) and capture again, then lower "Original voice volume". With an audio device as the source, lower the original voice volume or the call app's volume.                               |
-| Your own translation is translated back                          | Wear headphones, or switch off "I am using headphones".                                                                                                                                                                                                                                          |
-| Translations arrive late                                         | Look at the delay shown beside each sentence. Shorten "Pause that ends a sentence", speak in shorter sentences, or click the service dots at the top to see which provider is active.                                                                                                            |
-| Live shows "Sentence by sentence" with a reason                  | The note beside it says why: no Gemini key, `LIVE_ENGINE=off`, a capture that could contain Tarjuman's own sound, or the live model paused after a stall (it is tried again after 30 seconds, then after longer rests). Nothing needs switching: each sentence is interpreted once it has ended. |
-| Voice is missing, captions work                                  | The voice provider failed (see the note on the entry). Add an Azure AI Speech key.                                                                                                                                                                                                               |
-| Behind a company proxy nothing connects                          | Put `HTTPS_PROXY` in `.env` (see "Behind a company proxy" below).                                                                                                                                                                                                                                |
-| "Translated speech cannot be played: the audio device stopped."  | The audio device was unplugged or switched off. Plug it in again, or choose another one, and press **Resume audio** in the banner.                                                                                                                                                               |
-| Where are the device and voice controls?                         | In a side sheet: press **Devices and voice** in _You speak_ or _They speak_ at the top of the window.                                                                                                                                                                                            |
+| Symptom                                                                     | What to do                                                                                                                                                                                                                                                                                       |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| "Speech recognition needs a free API key"                                   | Add a Groq or a Gemini key under Settings → API keys.                                                                                                                                                                                                                                            |
+| A provider shows FAIL in `npm run doctor` with "model not found"            | The provider retired that model. Set a current one in `.env` (see `.env.example`, section Models).                                                                                                                                                                                               |
+| The other side hears nothing                                                | "Translated voice goes to" must be the virtual cable, and the call app's microphone its other end. Use "Play a test phrase" in the setup guide and watch the call app's microphone level.                                                                                                        |
+| The other side hears a chopped voice                                        | In the call app, set noise suppression to Low or Off and turn voice isolation off (names per app: [docs/CALL-APPS.md](docs/CALL-APPS.md)).                                                                                                                                                       |
+| Nothing happens when they speak                                             | When sharing, the "Also share tab audio" box must be ticked. Stop and capture again.                                                                                                                                                                                                             |
+| You hear the original and the translation on top of each other              | Check that "Mute the captured tab itself" is on (They speak → Devices and voice → Advanced; it is by default) and capture again, then lower "Original voice volume". With an audio device as the source, lower the original voice volume or the call app's volume.                               |
+| Your own translation is translated back                                     | Wear headphones, or switch off "I am using headphones".                                                                                                                                                                                                                                          |
+| Translations arrive late                                                    | Look at the delay shown beside each sentence. Shorten "Pause that ends a sentence", speak in shorter sentences, or click the service dots at the top to see which provider is active.                                                                                                            |
+| Live shows "Sentence by sentence" with a reason                             | The note beside it says why: no Gemini key, `LIVE_ENGINE=off`, a capture that could contain Tarjuman's own sound, or the live model paused after a stall (it is tried again after 30 seconds, then after longer rests). Nothing needs switching: each sentence is interpreted once it has ended. |
+| Voice is missing, captions work                                             | The voice provider failed (see the note on the entry). Add an Azure AI Speech key.                                                                                                                                                                                                               |
+| Behind a company proxy nothing connects                                     | Put `HTTPS_PROXY` in `.env` (see "Behind a company proxy" below).                                                                                                                                                                                                                                |
+| "Translated speech cannot be played: the audio device stopped."             | The audio device was unplugged or switched off. Plug it in again, or choose another one, and press **Resume audio** in the banner.                                                                                                                                                               |
+| Desktop app: "No calling app is running" or "<Program> is not running"      | Start the calling app, then press **Capture their audio** again. With "Automatic", Tarjuman picks the first known calling app that runs; to use another program, choose it by name under _They speak_ → Devices and voice.                                                                       |
+| Desktop app: "Tarjuman's audio helper (TarjumanAudio.exe) could not be run" | Security software has blocked or removed the small program that listens to the calling app. Allow `TarjumanAudio.exe` (in the `resources` folder of the installation) there, or install Tarjuman again.                                                                                          |
+| Desktop app: nothing is heard although the call talks                       | Choose the program by name instead of "Automatic", or "Everything this computer plays". The program can be muted in the Windows volume mixer: Tarjuman says so and the call is silent for it too; unmute it there.                                                                               |
+| Desktop app: the call sounds quiet after Tarjuman was closed                | Tarjuman was ended by force, or the program was closed in the middle of a call, before the volume was given back. Open Tarjuman (it gives the volume back once the program plays again), or raise the program in the Windows volume mixer.                                                       |
+| Windows says "Windows protected your PC" when running the setup             | The setup file is not signed. Choose _More info_ → _Run anyway_.                                                                                                                                                                                                                                 |
+| Where are the device and voice controls?                                    | In a side sheet: press **Devices and voice** in _You speak_ or _They speak_ at the top of the window.                                                                                                                                                                                            |
 
 ### Behind a company proxy
 
@@ -432,8 +549,9 @@ NODE_EXTRA_CA_CERTS=/etc/ssl/company-ca.pem npm start
 
 ## Roadmap
 
-What is not built yet (a desktop wrapper, a browser extension as a virtual microphone,
-streamed translation into the voice, a bot that joins the meeting by itself):
+What is not built yet (a browser extension as a virtual microphone, streamed translation
+into the voice, a bot that joins the meeting by itself, a signed installer, and the app for
+macOS):
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Licence

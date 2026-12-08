@@ -1447,20 +1447,25 @@
   animation: blink 1.4s ease-in-out infinite;
 }
 
-/* The other captions and the delay arrive with the translation, quietly, beside its rise. */
+/* The other captions and the figures under the translation arrive with it, quietly, beside its rise. */
 .entry__extra,
-.entry__latency {
+.entry__took {
   animation: fade-in 0.9s var(--ease-out) 0.15s backwards;
 }
 
-.entry__latency {
-  margin-inline-start: auto;
-  font: 10.5px var(--font-mono);
+/* How long the translation took, under the text it belongs to. */
+.entry__took {
+  color: var(--text-faint);
+  font: 10.5px / 1.4 var(--font-mono);
   font-variant-numeric: tabular-nums slashed-zero;
   letter-spacing: 0.02em;
 }
 
-.entry__latency.is-slow {
+.entry__took--rtl {
+  text-align: end;
+}
+
+.entry__took .is-slow {
   color: var(--warn);
   font-weight: 650;
 }
@@ -1770,13 +1775,22 @@
   padding-top: 3px;
 }
 
-.transcript.is-parallel .entry__latency {
-  margin-inline-start: 0;
-}
-
 .transcript.is-parallel .entry__cell {
   grid-column: var(--col, 2) / span 1;
   grid-row: 1;
+}
+
+/* Under the translation, in its column. */
+.transcript.is-parallel .entry__took {
+  grid-column: var(--col, 2) / span 1;
+  grid-row: 2;
+}
+
+.transcript.is-parallel .entry__took.entry__wide {
+  grid-column: 2 / -1;
+  grid-row: auto;
+  margin-block: 0;
+  padding-block: 0;
 }
 
 .transcript.is-parallel .entry__wide {

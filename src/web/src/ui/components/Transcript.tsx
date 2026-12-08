@@ -1,4 +1,4 @@
-import { ArrowDown, Download, Keyboard, Volume2 } from 'lucide-react';
+import { ArrowDown, Download, Keyboard, PictureInPicture2, Volume2 } from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -109,6 +109,15 @@ interface EntryProps {
   armed: RefObject<boolean>;
 }
 
+/** The figures under a translation, in plain words. */
+function tookTitle(entry: TranscriptEntry, textMs: number): string {
+  const text = `Translation ready ${formatSeconds(textMs)} after the sentence ended.`;
+  if (entry.spokenBy === 'sentence' && entry.latencyMs !== null) {
+    return `${text} The voice started after ${formatSeconds(entry.latencyMs)}.`;
+  }
+  return entry.spokenBy === 'live' ? `${text} Spoken by the live voice while it was being said.` : text;
+}
+
 const Entry = memo(function Entry({ entry, columns, armed }: EntryProps) {
   const copy = CHANNEL_COPY[entry.channel];
   const speaker = (
@@ -175,22 +184,6 @@ const Entry = memo(function Entry({ entry, columns, armed }: EntryProps) {
             <Volume2 size={13} aria-label="Speaking" className="entry__speaking" />
           ) : null}
         </span>
-        {entry.spokenBy === 'live' ? (
-          // Spoken while it was being said: there is no wait after the sentence to measure.
-          <span
-            className="entry__latency entry__latency--live"
-            title="Spoken by the live voice while it was being said"
-          >
-            Live
-          </span>
-        ) : entry.latencyMs !== null ? (
-          <span
-            className={cx('entry__latency', entry.latencyMs > SLOW_LATENCY_MS && 'is-slow')}
-            title="Time from the end of the sentence until the translated voice started"
-          >
-            {formatSeconds(entry.latencyMs)}
-          </span>
-        ) : null}
         <span className="entry__edge" aria-hidden="true" />
       </div>
 
@@ -229,6 +222,35 @@ const Entry = memo(function Entry({ entry, columns, armed }: EntryProps) {
           dir={LANGUAGES[entry.targetLang].dir}
         >
           <Pending />
+        </p>
+      ) : null}
+
+      {entry.textMs !== null ? (
+        <p
+          // The figures read left to right; under right-to-left text they sit at its start.
+          className={cx(
+            'entry__took',
+            LANGUAGES[entry.targetLang].dir === 'rtl' && 'entry__took--rtl',
+            translation.className,
+          )}
+          style={translation.style}
+          dir="ltr"
+          title={tookTitle(entry, entry.textMs)}
+        >
+          {formatSeconds(entry.textMs)}
+          {entry.spokenBy === 'sentence' && entry.latencyMs !== null ? (
+            <>
+              {' · voice '}
+              <span className={cx('entry__latency', entry.latencyMs > SLOW_LATENCY_MS && 'is-slow')}>
+                {formatSeconds(entry.latencyMs)}
+              </span>
+            </>
+          ) : entry.spokenBy === 'live' ? (
+            <>
+              {' · '}
+              <span className="entry__latency--live">live voice</span>
+            </>
+          ) : null}
         </p>
       ) : null}
 
@@ -295,7 +317,22 @@ function ExportMenu() {
   );
 }
 
-function Toolbar({ hasEntries, extra }: { hasEntries: boolean; extra?: ReactNode }) {
+/** The floating caption window, as far as the conversation's toolbar needs to know. */
+export interface CaptionsControl {
+  supported: boolean;
+  open: boolean;
+  onToggle: () => void;
+}
+
+function Toolbar({
+  hasEntries,
+  extra,
+  captions,
+}: {
+  hasEntries: boolean;
+  extra?: ReactNode;
+  captions: CaptionsControl;
+}) {
   const [confirming, setConfirming] = useState(false);
   return (
     <div className="toolbar">
@@ -309,6 +346,17 @@ function Toolbar({ hasEntries, extra }: { hasEntries: boolean; extra?: ReactNode
           onClick={() => controller().resetContext()}
         >
           New topic
+        </button>
+        <button
+          type="button"
+          className="button button--quiet button--small"
+          disabled={!captions.supported}
+          aria-pressed={captions.open}
+          title={captions.supported ? undefined : 'Floating captions need Chrome or Edge'}
+          onClick={captions.onToggle}
+        >
+          <PictureInPicture2 size={14} aria-hidden="true" />{' '}
+          {captions.open ? 'Close captions window' : 'Float captions'}
         </button>
         <ExportMenu />
         {confirming ? (
@@ -350,9 +398,10 @@ interface TranscriptProps {
   onOpenGuide: () => void;
   /** Extra controls beside the title (the demo's replay button). */
   toolbarExtra?: ReactNode;
+  captions: CaptionsControl;
 }
 
-export function Transcript({ onOpenGuide, toolbarExtra }: TranscriptProps) {
+export function Transcript({ onOpenGuide, toolbarExtra, captions }: TranscriptProps) {
   const transcript = useAppStore((state) => state.transcript);
   const columns = useColumns();
   const scroller = useRef<HTMLDivElement>(null);
@@ -617,7 +666,7 @@ export function Transcript({ onOpenGuide, toolbarExtra }: TranscriptProps) {
 
   return (
     <>
-      <Toolbar hasEntries={!empty} extra={toolbarExtra} />
+      <Toolbar hasEntries={!empty} extra={toolbarExtra} captions={captions} />
       <div
         className={cx('transcript', parallel && 'is-parallel')}
         style={{ '--cols': columns.langs.length } as CSSProperties}

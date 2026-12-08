@@ -132,6 +132,7 @@ function entry(index: number, fields: Partial<TranscriptEntry>): TranscriptEntry
     translations: {},
     audioMs: 4200,
     latencyMs: 1900,
+    textMs: 1100,
     timings: { sttMs: 620, mtMs: 480, ttsFirstChunkMs: 410, ttsMs: 900, totalMs: 2000 },
     providers: { stt: 'gemini-audio', mt: 'gemini-audio', tts: 'edge' },
     dropReason: null,
@@ -151,6 +152,7 @@ const TRANSCRIPT: TranscriptEntry[] = [
       en: 'Good morning, everyone. Can we start with the status of the current sprint?',
     },
     latencyMs: 2100,
+    textMs: 1300,
   }),
   entry(2, {
     spokenBy: 'sentence',
@@ -160,6 +162,7 @@ const TRANSCRIPT: TranscriptEntry[] = [
       en: 'Yes, of course. We finished the work on the payment module this week, and testing is in progress.',
     },
     latencyMs: 1700,
+    textMs: 900,
   }),
   entry(3, {
     channel: 'incoming',
@@ -171,6 +174,7 @@ const TRANSCRIPT: TranscriptEntry[] = [
       en: 'Very good. Are there any open bugs that could put Friday’s release at risk?',
     },
     latencyMs: 1800,
+    textMs: 1000,
   }),
   entry(4, {
     spokenBy: 'sentence',
@@ -180,6 +184,7 @@ const TRANSCRIPT: TranscriptEntry[] = [
       en: 'Two small bugs remain, but they will be fixed by tomorrow.',
     },
     latencyMs: 4600,
+    textMs: 1500,
     error: 'Voice unavailable: Edge voice service: connection closed before the audio was complete',
   }),
   entry(5, {
@@ -198,6 +203,7 @@ const TRANSCRIPT: TranscriptEntry[] = [
     },
     audioMs: 0,
     latencyMs: 1100,
+    textMs: 600,
     providers: { mt: 'groq-gpt-oss-120b', tts: 'edge' },
   }),
   entry(7, {
@@ -207,6 +213,7 @@ const TRANSCRIPT: TranscriptEntry[] = [
     error:
       'Translation failed: groq-gpt-oss-120b: HTTP 429 — rate limit reached. The free-tier limit was reached; try again in a moment.',
     latencyMs: null,
+    textMs: null,
   }),
   entry(8, {
     channel: 'incoming',
@@ -218,8 +225,9 @@ const TRANSCRIPT: TranscriptEntry[] = [
       en: 'Then we will see each other on Monday at ten. Thank you very much for the good work.',
     },
     latencyMs: 1600,
+    textMs: 900,
   }),
-  entry(9, { status: 'transcribing', latencyMs: null, timings: null, providers: {} }),
+  entry(9, { status: 'transcribing', latencyMs: null, textMs: null, timings: null, providers: {} }),
 ];
 
 const sampleTimers: number[] = [];
@@ -242,7 +250,15 @@ export function replaySample() {
         useAppStore.setState((state) => ({
           transcript: [
             ...state.transcript,
-            { ...item, id, createdAt, status: 'translating', translations: {}, latencyMs: null },
+            {
+              ...item,
+              id,
+              createdAt,
+              status: 'translating',
+              translations: {},
+              latencyMs: null,
+              textMs: null,
+            },
           ],
         }));
       }, index * 3100),
@@ -425,6 +441,7 @@ function standIn(): AppController {
       }),
     unlockDeviceLabels: later,
     refreshDevices: later,
+    listAudioApps: async () => ({ supported: false, apps: [] }),
     flushPlayback: nothing,
     resumeAudio: async () =>
       useAppStore.setState((state) => ({
@@ -554,6 +571,7 @@ export function loadDemo(): void {
       labelsAvailable: true,
       canChooseOutput: true,
       canCaptureDisplayAudio: true,
+      canCaptureApps: false,
     },
     notices:
       idle || scenario === 'studio'

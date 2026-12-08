@@ -47,6 +47,8 @@ export function SetupGuide({
   const captureWarning = useAppStore((state) => state.channels.outgoing.captureWarning);
 
   const app = callAppInfo(callApp);
+  // The desktop app listens to the calling program itself: no sharing, no second cable.
+  const direct = devices.canCaptureApps;
   const routes = hearingRoutes(app);
   const hasTab = routes.includes('tab');
   const hasDesktop = routes.includes('screen-or-cable');
@@ -211,38 +213,73 @@ export function SetupGuide({
           <p className="muted">
             Wear headphones, so the translated voice is not picked up by your microphone.
           </p>
-          <ul>
-            {hasTab ? (
-              <li>
-                <strong>
-                  {app.surface === 'browser'
-                    ? `${app.name} (in a browser tab)`
-                    : 'If the call is in a browser tab'}
-                  {app.surface === 'browser' ? ', simplest' : ''}:
-                </strong>{' '}
-                press "Capture their audio", choose the tab of the call and tick "Also share tab audio".
-              </li>
-            ) : null}
-            {hasDesktop ? (
-              <>
-                <li>
-                  <strong>
-                    {app.surface === 'either' ? 'If it is the desktop program' : 'Share the screen'}:
-                  </strong>{' '}
-                  press "Capture their audio", choose "Entire screen" and tick "Also share system audio" (the
-                  box is at the bottom of Chrome's dialog). This works on Windows, and on macOS 14.2 or newer.
-                </li>
-                <li>
-                  <strong>Most dependable:</strong> set the speaker of {app.name} to a second virtual cable
-                  and select it under "Audio device" in the devices and voice of "They speak".
-                </li>
-              </>
-            ) : null}
-          </ul>
-          <p className="muted small">
-            Live mode on the listening side needs the tab, the second cable, or Windows 11 with a current
-            Chrome, which leaves Tarjuman's own voice out of the shared sound.
-          </p>
+          {direct ? (
+            <>
+              <ul>
+                {hasDesktop ? (
+                  <li>
+                    <strong>
+                      {app.surface === 'either' ? 'If it is the desktop program' : 'Nothing to share'}:
+                    </strong>{' '}
+                    press "Capture their audio". Tarjuman listens to the program itself and picks the calling
+                    app that is running; to name it yourself, open the devices and voice of "They speak".
+                  </li>
+                ) : null}
+                {hasTab ? (
+                  <li>
+                    <strong>
+                      {app.surface === 'browser'
+                        ? `${app.name} runs in your browser`
+                        : 'If the call is in your browser'}
+                      :
+                    </strong>{' '}
+                    in the devices and voice of "They speak", choose that browser as the program. Tarjuman
+                    then hears everything the browser plays, so keep other tabs quiet.
+                  </li>
+                ) : null}
+              </ul>
+              <p className="muted small">
+                While it listens, Tarjuman turns the calling program down in Windows so that it does not talk
+                over the translation, and gives it its volume back when you stop.
+              </p>
+            </>
+          ) : (
+            <>
+              <ul>
+                {hasTab ? (
+                  <li>
+                    <strong>
+                      {app.surface === 'browser'
+                        ? `${app.name} (in a browser tab)`
+                        : 'If the call is in a browser tab'}
+                      {app.surface === 'browser' ? ', simplest' : ''}:
+                    </strong>{' '}
+                    press "Capture their audio", choose the tab of the call and tick "Also share tab audio".
+                  </li>
+                ) : null}
+                {hasDesktop ? (
+                  <>
+                    <li>
+                      <strong>
+                        {app.surface === 'either' ? 'If it is the desktop program' : 'Share the screen'}:
+                      </strong>{' '}
+                      press "Capture their audio", choose "Entire screen" and tick "Also share system audio"
+                      (the box is at the bottom of Chrome's dialog). This works on Windows, and on macOS 14.2
+                      or newer.
+                    </li>
+                    <li>
+                      <strong>Most dependable:</strong> set the speaker of {app.name} to a second virtual
+                      cable and select it under "Audio device" in the devices and voice of "They speak".
+                    </li>
+                  </>
+                ) : null}
+              </ul>
+              <p className="muted small">
+                Live mode on the listening side needs the tab, the second cable, or Windows 11 with a current
+                Chrome, which leaves Tarjuman's own voice out of the shared sound.
+              </p>
+            </>
+          )}
           <div className="step__actions">
             <button
               type="button"

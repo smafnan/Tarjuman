@@ -1,21 +1,23 @@
 /**
  * npm run package: the Windows installer, release/Tarjuman-Setup-<version>.exe.
  *
- * One file that installs everything Tarjuman needs: the built app, its production packages,
- * the Node runtime (this Node, copied) and Tarjuman.exe, the launcher behind the shortcuts.
- * The files are staged in the temporary folder, outside the repository, so that the app
- * cannot quietly load a package from the repository's node_modules: what runs there is what
- * the installer ships. Needs Windows, the x64 Node this runs on, Inno Setup 6 (ISCC) and the
+ * One file that installs the desktop app: Electron with Tarjuman's code in an archive
+ * (resources\app.asar), its production packages, the audio helper and the icon. Steps:
+ * stage the app in the temporary folder (outside the repository, so that the app cannot
+ * quietly load a package from the repository's node_modules), check the staged files for
+ * keys, package them with Electron, lock the executable's fuses, start the packaged app once
+ * to see that it works, and compile the installer. Needs Windows, Inno Setup 6 (ISCC) and the
  * Playwright browser of the browser tests (for the icon).
  *
  *   --skip-build     use the current dist/ as it is
  *   --stage-only     stop after staging and checking; prints the folder
  */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -24,13 +26,20 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PKG = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const WORK = path.join(os.tmpdir(), 'tarjuman-package');
-const STAGE = path.join(WORK, 'Tarjuman');
-const APP = path.join(STAGE, 'app');
+/** What goes into the archive: dist/ and the production packages. */
+const STAGE = path.join(WORK, 'app');
+/** Where the packager writes the app folder. */
+const PACKED = path.join(WORK, 'packed');
+const ICON = path.join(WORK, 'tarjuman.ico');
 const OUT = path.join(ROOT, 'release');
+const HELPER = path.join(ROOT, 'dist', 'desktop', 'TarjumanAudio.exe');
+const CHECK_PORT = 18821;
+const CHECK_TIMEOUT_MS = 60_000;
 const options = new Set(process.argv.slice(2));
 
 function step(text) {
@@ -56,15 +65,8 @@ function npm(args, cwd) {
 
 function checkPlatform() {
   if (process.platform !== 'win32') fail('The installer is for Windows and is built on Windows.');
-  // The runtime in the installer is this very node.exe.
-  if (process.arch !== 'x64')
-    fail(`The installer ships the Node that runs this script, which must be x64 (this is ${process.arch}).`);
-  const [major, minor] = process.versions.node.split('.').map(Number);
-  if (major < 22 || (major === 22 && minor < 13)) {
-    fail(
-      `The installer ships the Node that runs this script; Tarjuman needs 22.13 or newer (this is ${process.version}).`,
-    );
-  }
+  // Electron, its native modules and the audio helper are packaged for x64 only.
+  if (process.arch !== 'x64') fail(`The installer is built on an x64 Windows (this is ${process.arch}).`);
 }
 
 function findIscc() {
@@ -88,63 +90,29 @@ function findIscc() {
 
 function stageApp() {
   rmSync(WORK, { recursive: true, force: true });
-  mkdirSync(APP, { recursive: true });
+  mkdirSync(STAGE, { recursive: true });
   // The web app's source maps are for development; the server's stay for readable errors.
-  cpSync(path.join(ROOT, 'dist'), path.join(APP, 'dist'), {
+  // The audio helper is an executable Windows starts, which it cannot do from inside the
+  // archive: it is shipped next to it (see packageApp).
+  cpSync(path.join(ROOT, 'dist'), path.join(STAGE, 'dist'), {
     recursive: true,
-    filter: (source) => !(source.endsWith('.map') && source.includes(`${path.sep}web${path.sep}`)),
+    filter: (source) =>
+      !(source.endsWith('.map') && source.includes(`${path.sep}web${path.sep}`)) && source !== HELPER,
   });
-  for (const file of ['package.json', 'package-lock.json', '.env.example']) {
-    cpSync(path.join(ROOT, file), path.join(APP, file));
+  // npm ci wants the project's own package.json: it checks it against the lock file.
+  for (const file of ['package.json', 'package-lock.json']) {
+    cpSync(path.join(ROOT, file), path.join(STAGE, file));
   }
   // Exactly the locked production packages; their install scripts are not needed and not run.
-  npm(['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], APP);
+  npm(['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], STAGE);
+  // What the packaged app needs to know about itself, and nothing of the build.
+  const { name, version, type, main, license, dependencies } = PKG;
   writeFileSync(
-    path.join(APP, '.env'),
-    [
-      '# Settings of this Tarjuman installation (.env.example next to this file lists all of them).',
-      '# API keys are not kept here: add them in the app under Settings. They are saved in',
-      '# %APPDATA%\\Tarjuman and stay there when Tarjuman is updated or uninstalled.',
-      '#',
-      '# The app opens at http://localhost:<PORT>. The browser keeps the settings of the app per',
-      '# address, so another port starts with fresh settings.',
-      'PORT=8797',
-      '',
-    ].join('\r\n'),
+    path.join(STAGE, 'package.json'),
+    `${JSON.stringify({ name, version, type, main, license, dependencies }, null, 2)}\n`,
   );
-}
-
-async function stageRuntime() {
-  const runtime = path.join(STAGE, 'runtime');
-  mkdirSync(runtime, { recursive: true });
-  cpSync(process.execPath, path.join(runtime, 'node.exe'));
-  writeFileSync(path.join(runtime, 'LICENSE.txt'), await nodeLicense());
-}
-
-/**
- * Node's own license (with those of the libraries built into it), for exactly this version.
- * Two addresses of the same file: some company networks block the second one.
- */
-async function nodeLicense() {
-  const sources = [
-    {
-      url: `https://api.github.com/repos/nodejs/node/contents/LICENSE?ref=${process.version}`,
-      headers: { accept: 'application/vnd.github.raw+json', 'user-agent': 'tarjuman-package' },
-    },
-    { url: `https://raw.githubusercontent.com/nodejs/node/${process.version}/LICENSE`, headers: {} },
-  ];
-  const failures = [];
-  for (const { url, headers } of sources) {
-    try {
-      const response = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
-      const text = await response.text();
-      if (response.ok && text.startsWith('Node.js is licensed')) return text;
-      failures.push(`${url}: HTTP ${response.status}`);
-    } catch (error) {
-      failures.push(`${url}: ${error.cause?.code ?? error.message}`);
-    }
-  }
-  return fail(`Could not fetch Node's license:\n  ${failures.join('\n  ')}`);
+  // Needed by npm ci above; of no use to the app.
+  rmSync(path.join(STAGE, 'package-lock.json'));
 }
 
 /** One icon image as a Windows bitmap: BGRA rows from the bottom up, then an empty mask. */
@@ -228,44 +196,7 @@ async function stageIcon() {
     offset += data.length;
     return entry;
   });
-  const icon = path.join(STAGE, 'tarjuman.ico');
-  writeFileSync(icon, Buffer.concat([header, ...entries, ...images.map((image) => image.data)]));
-  return icon;
-}
-
-/** Tarjuman.exe, compiled with the C# compiler that is part of Windows (.NET Framework 4). */
-function stageLauncher(icon) {
-  const csc = path.join(
-    process.env.WINDIR ?? 'C:\\Windows',
-    'Microsoft.NET',
-    'Framework64',
-    'v4.0.30319',
-    'csc.exe',
-  );
-  if (!existsSync(csc)) fail(`The C# compiler of the .NET Framework was not found at ${csc}.`);
-  const version = `${PKG.version}.0`;
-  const assemblyInfo = path.join(WORK, 'AssemblyInfo.cs');
-  writeFileSync(
-    assemblyInfo,
-    [
-      'using System.Reflection;',
-      '[assembly: AssemblyTitle("Tarjuman")]',
-      '[assembly: AssemblyProduct("Tarjuman")]',
-      `[assembly: AssemblyVersion("${version}")]`,
-      `[assembly: AssemblyFileVersion("${version}")]`,
-      '',
-    ].join('\r\n'),
-  );
-  run(csc, [
-    '/nologo',
-    '/target:winexe',
-    '/optimize+',
-    `/out:${path.join(STAGE, 'Tarjuman.exe')}`,
-    `/win32icon:${icon}`,
-    '/reference:System.Windows.Forms.dll',
-    path.join(ROOT, 'packaging', 'Tarjuman.cs'),
-    assemblyInfo,
-  ]);
+  writeFileSync(ICON, Buffer.concat([header, ...entries, ...images.map((image) => image.data)]));
 }
 
 function* filesUnder(folder) {
@@ -291,7 +222,11 @@ function knownSecrets() {
   return [...values].map((value) => Buffer.from(value));
 }
 
-/** Refuse to build an installer that carries keys, settings or anything personal. */
+/**
+ * Refuse to build an installer that carries keys, settings or anything personal. The files
+ * are checked unpacked, before they go into the archive: a check of the finished archive
+ * would skip it as one big file.
+ */
 function checkStage() {
   const secrets = knownSecrets();
   const keyShapes =
@@ -303,15 +238,12 @@ function checkStage() {
     files += 1;
     const relative = path.relative(STAGE, file);
     const name = path.basename(file);
-    if (
-      name === 'keys.json' ||
-      (name.startsWith('.env') && relative !== path.join('app', '.env') && name !== '.env.example')
-    ) {
+    if (name === 'keys.json' || (name.startsWith('.env') && name !== '.env.example')) {
       problems.push(`${relative}: a settings or key file`);
     }
     const size = statSync(file).size;
     bytes += size;
-    if (size > 8 * 1024 * 1024) continue; // the runtime and other binaries
+    if (size > 8 * 1024 * 1024) continue; // binaries
     const content = readFileSync(file);
     if (secrets.some((secret) => content.includes(secret)))
       problems.push(`${relative}: contains one of your keys`);
@@ -322,6 +254,151 @@ function checkStage() {
   console.log(`  ${files} files, ${(bytes / 1024 / 1024).toFixed(1)} MB, no keys or settings among them`);
 }
 
+/** The version of the Electron that is installed, which is the one that gets packaged. */
+function electronVersion() {
+  const file = path.join(ROOT, 'node_modules', 'electron', 'package.json');
+  if (!existsSync(file)) fail('Electron is not installed: run "npm install" first.');
+  return JSON.parse(readFileSync(file, 'utf8')).version;
+}
+
+async function packageApp() {
+  const { packager } = await import('@electron/packager');
+  const paths = await packager({
+    dir: STAGE,
+    out: PACKED,
+    name: 'Tarjuman',
+    platform: 'win32',
+    arch: 'x64',
+    electronVersion: electronVersion(),
+    // One archive instead of thousands of loose files. Its packages are production packages
+    // only (npm ci --omit=dev), so there is nothing to prune.
+    asar: true,
+    prune: false,
+    icon: ICON,
+    appVersion: PKG.version,
+    win32metadata: { CompanyName: 'Tarjuman', FileDescription: 'Tarjuman', ProductName: 'Tarjuman' },
+    // Next to the archive, where src/desktop/paths.ts looks for them.
+    extraResource: [HELPER, ICON],
+    overwrite: true,
+    quiet: true,
+  });
+  if (paths.length !== 1) fail(`The packager made ${paths.length} folders, one was expected.`);
+  return paths[0];
+}
+
+/**
+ * The executable of the packaged app takes no orders from its environment: no node mode, no
+ * NODE_OPTIONS, no inspector, and it loads its code from the archive only, and only while
+ * the archive is the one it was built with.
+ */
+async function lockFuses(exe) {
+  const { flipFuses, FuseVersion, FuseV1Options } = await import('@electron/fuses');
+  await flipFuses(exe, {
+    version: FuseVersion.V1,
+    [FuseV1Options.RunAsNode]: false,
+    [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
+    [FuseV1Options.EnableNodeCliInspectArguments]: false,
+    [FuseV1Options.OnlyLoadAppFromAsar]: true,
+    [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
+  });
+}
+
+function killTree(child) {
+  if (child.exitCode === null && child.pid) {
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  }
+}
+
+async function get(url) {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(2_000) });
+    return { status: response.status, body: await response.text() };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Starts the packaged app with offline fakes instead of providers and asks its server for
+ * the page. That the page comes from the archive is the point: the engine reads dist/web
+ * out of app.asar. Ends exactly the processes it started. Returns an error text, or null.
+ */
+async function startsAndServes(exe) {
+  const home = mkdtempSync(path.join(os.tmpdir(), 'tarjuman-check-'));
+  const env = {
+    ...process.env,
+    TARJUMAN_DESKTOP_HOME: home,
+    TARJUMAN_MOCK: '1',
+    DESKTOP_PORT: String(CHECK_PORT),
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(exe, [], { cwd: home, env, stdio: 'ignore' });
+  let exited = false;
+  child.on('exit', () => {
+    exited = true;
+  });
+  child.on('error', () => {
+    exited = true;
+  });
+  const base = `http://127.0.0.1:${CHECK_PORT}`;
+  let problem = `Tarjuman did not answer within ${CHECK_TIMEOUT_MS / 1_000} seconds.`;
+  try {
+    const deadline = Date.now() + CHECK_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if (exited) {
+        problem = 'Tarjuman.exe ended before it answered.';
+        break;
+      }
+      const health = await get(`${base}/api/health`);
+      if (health?.status === 200) {
+        const answer = (() => {
+          try {
+            return JSON.parse(health.body);
+          } catch {
+            return null;
+          }
+        })();
+        if (answer?.ok !== true || answer.app !== 'tarjuman') {
+          problem = `/api/health answered ${health.body.slice(0, 200)}.`;
+          break;
+        }
+        const page = await get(`${base}/`);
+        if (page?.status === 200 && page.body.includes('Tarjuman')) {
+          problem = '';
+          break;
+        }
+        problem = `The page was not served from the archive (${page ? `status ${page.status}` : 'no answer'}).`;
+        break;
+      }
+      await sleep(500);
+    }
+    if (problem) {
+      const log = path.join(home, 'logs', 'tarjuman.log');
+      if (existsSync(log)) {
+        const tail = readFileSync(log, 'utf8').trimEnd().split(/\r?\n/).slice(-30).join('\n');
+        problem += `\n\nEnd of ${log}:\n${tail}`;
+      }
+    }
+  } finally {
+    killTree(child);
+    for (let i = 0; i < 20 && !exited; i++) await sleep(250);
+    // Chromium's processes release their files a moment after the app is gone.
+    rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+  return problem || null;
+}
+
+/**
+ * Locks the fuses and starts the app once. A start that fails ends the build, whatever the
+ * reason: an installer whose app does not start, or starts only without the check of its
+ * archive, is not one to hand out.
+ */
+async function lockAndCheck(exe) {
+  await lockFuses(exe);
+  const problem = await startsAndServes(exe);
+  if (problem) fail(`The packaged app does not start:\n${problem}`);
+}
+
 async function main() {
   checkPlatform();
   const iscc = options.has('--stage-only') ? null : findIscc();
@@ -330,12 +407,9 @@ async function main() {
     step('Building the app');
     run('npm', ['run', 'build'], { shell: true });
   }
+  if (!existsSync(HELPER)) fail(`${HELPER} is missing: "npm run build" builds it.`);
   step(`Staging in ${STAGE}`);
   stageApp();
-  step(`Adding the Node runtime (${process.version})`);
-  await stageRuntime();
-  step('Drawing the icon and compiling Tarjuman.exe');
-  stageLauncher(await stageIcon());
   step('Checking the staged files');
   checkStage();
 
@@ -343,12 +417,20 @@ async function main() {
     console.log(`\nStaged (no installer built): ${STAGE}\n`);
     return;
   }
+  step('Drawing the icon');
+  await stageIcon();
+  step(`Packaging with Electron ${electronVersion()}`);
+  const folder = await packageApp();
+  step('Locking the fuses, then starting the packaged app once');
+  await lockAndCheck(path.join(folder, 'Tarjuman.exe'));
+  console.log('  it starts and serves its page from the archive, whose integrity it checks');
+
   step('Compiling the installer');
   mkdirSync(OUT, { recursive: true });
   run(iscc, [
     '/Q',
     `/DAppVersion=${PKG.version}`,
-    `/DStagingDir=${STAGE}`,
+    `/DStagingDir=${folder}`,
     `/DOutputDir=${OUT}`,
     path.join(ROOT, 'packaging', 'tarjuman.iss'),
   ]);
