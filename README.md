@@ -420,10 +420,11 @@ Not verified:
   sound of other programs (a media player and a Chromium browser, which plays sound the way
   the Teams app does), and a recording played that way was written down word for word by the
   real recognizer; it has not yet been tested with Teams itself.
-- Installing with the setup file, updating an installed 2.0.x and uninstalling. `npm run
-package` starts the packaged app once before it compiles the installer; the installer
-  itself has not been run yet. Whether the captions window stays above a full-screen call has
-  not been tried either.
+- Updating an installed 2.0.x in place, and uninstalling 2.1.0. Installing 2.1.0 has been
+  done once, on the developer's computer after 2.0.3 was uninstalled, and the installed app
+  started. The step that carries `app\.env` over to `%APPDATA%\Tarjuman` was checked with a
+  small test installer. Whether the captions window stays above a full-screen call has not
+  been tried either.
 - How the free tiers behave over a whole working day. The live model's concurrency limit
   is not published, and reports from autumn 2026 describe stalls; the sentence engine takes
   over in that case.
