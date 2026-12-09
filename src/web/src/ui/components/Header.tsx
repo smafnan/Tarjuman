@@ -1,4 +1,4 @@
-import { ArrowLeftRight, BookOpen, Settings } from 'lucide-react';
+import { ArrowLeftRight, BookOpen, Settings, Users } from 'lucide-react';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
 import type { ProviderKind } from '../../../../shared/protocol';
@@ -9,6 +9,8 @@ import { useDismissable } from '../hooks/useDismissable';
 import { useNow } from '../hooks/useNow';
 import { formatCountdown } from '../lib/format';
 import { shiftIntoViewport } from '../lib/geometry';
+import { isMirrored } from '../lib/languages';
+import { roomButtonLabel, roomLine } from '../lib/room';
 import {
   inFallbackOrder,
   PROVIDER_KIND_LABEL,
@@ -144,11 +146,26 @@ function Services() {
 
 interface HeaderProps {
   onOpenGuide: () => void;
+  onOpenRoom: () => void;
   onOpenSettings: () => void;
 }
 
-export function Header({ onOpenGuide, onOpenSettings }: HeaderProps) {
+/** Opens the room of the meeting, and says how many are in it while this person is. */
+function RoomButton({ onOpen }: { onOpen: () => void }) {
+  const room = useAppStore((state) => state.room);
+  const label = roomButtonLabel(room);
+  return (
+    <button type="button" className="button" title={roomLine(room).text} aria-label={label} onClick={onOpen}>
+      <Users size={16} aria-hidden="true" />
+      <span className="button__label">{label}</span>
+    </button>
+  );
+}
+
+export function Header({ onOpenGuide, onOpenRoom, onOpenSettings }: HeaderProps) {
   const connection = useAppStore((state) => state.connection);
+  // Swapping is a thing of two languages; someone with their own four choices has no "sides".
+  const mirrored = useAppStore((state) => isMirrored(state.settings.session));
   return (
     <header className="topbar">
       <h1 className="brand">
@@ -158,15 +175,17 @@ export function Header({ onOpenGuide, onOpenSettings }: HeaderProps) {
 
       <div className="pair" role="group" aria-label="Languages of the call">
         <LanguageMenu side="mine" />
-        <button
-          type="button"
-          className="icon-button"
-          title="Swap who speaks which language"
-          aria-label="Swap who speaks which language"
-          onClick={() => controller().swapLanguages()}
-        >
-          <ArrowLeftRight size={15} aria-hidden="true" />
-        </button>
+        {mirrored ? (
+          <button
+            type="button"
+            className="icon-button"
+            title="Swap who speaks which language"
+            aria-label="Swap who speaks which language"
+            onClick={() => controller().swapLanguages()}
+          >
+            <ArrowLeftRight size={15} aria-hidden="true" />
+          </button>
+        ) : null}
         <LanguageMenu side="theirs" />
       </div>
 
@@ -180,6 +199,7 @@ export function Header({ onOpenGuide, onOpenSettings }: HeaderProps) {
       <Services />
 
       <div className="topbar__actions">
+        <RoomButton onOpen={onOpenRoom} />
         <button type="button" className="button" title="Setup guide" onClick={onOpenGuide}>
           <BookOpen size={16} aria-hidden="true" />
           <span className="button__label">Setup guide</span>

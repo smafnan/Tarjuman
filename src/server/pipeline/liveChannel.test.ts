@@ -657,6 +657,24 @@ describe('LiveChannel: giving up and resting', () => {
     expect(r.states.at(-1)).toMatch(/^unavailable: The connection to the live model was lost/);
     expect(r.control.attempts).toBe(1);
   });
+
+  it('does not rest when the service ends a session in which nobody spoke, and opens the next at once', async () => {
+    const r = rig();
+    await r.ready();
+    // What the service does after about two minutes without anything to interpret.
+    r.session(0).events.onClose(undefined);
+    await flushMicrotasks();
+    expect(r.states.at(-1)).toBe('ready');
+    expect(r.states.some((state) => state.startsWith('unavailable'))).toBe(false);
+
+    await r.clock.advance(60_000);
+    await r.say(300);
+    await flushMicrotasks();
+    expect(r.control.attempts).toBe(2);
+    expect(r.states.at(-1)).toBe('ready');
+    // The speech that opened it reaches it.
+    expect(r.session(1).sent.filter((frame) => !frame.zero).length).toBeGreaterThan(0);
+  });
 });
 
 describe('LiveChannel: a model that hears the wrong language', () => {

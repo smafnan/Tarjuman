@@ -113,6 +113,7 @@ export class ConnectionHub {
 
     const session = new InterpreterSession({
       chains: this.services.chains,
+      room: this.services.room,
       logger: log,
       logTranscripts: this.services.config.logTranscripts,
       transport: {
@@ -169,7 +170,17 @@ export class ConnectionHub {
         case 'session.reset':
           return session.resetContext();
         case 'utterance.text':
-          return session.submitText(message.id, message.channel, message.text);
+          return session.submitText(message.id, message.channel, message.text, {
+            lang: message.lang,
+            translations: message.translations,
+            voice: message.voice,
+          });
+        case 'room.join':
+          return session.joinRoom(message);
+        case 'room.leave':
+          return session.leaveRoom();
+        case 'room.presence':
+          return session.roomPresence(message.active, message.audible);
         case 'utterance.cancel':
           return session.cancel(message.id);
         case 'utterance.commit':

@@ -83,11 +83,14 @@ teams.microsoft.com. In a meeting, the arrow next to **Mic** → **More audio se
 **High fidelity music mode** (confirmed) lets you turn off echo cancellation, noise
 suppression and gain control; it is chosen per meeting. Details: [TEAMS-SETUP.md](TEAMS-SETUP.md).
 
-With the Tarjuman desktop app, the Teams desktop app (`ms-teams.exe`, the classic one is
-`teams.exe`) is heard directly. Tarjuman side: _Listen to_ **A program**, nothing to share.
-Teams side: Settings → Devices → Microphone = **CABLE Output**; the speaker stays your
-headset. This route has been tested with the sound of other programs, not yet in a real
-Teams call.
+With the Tarjuman desktop app, the Teams desktop app is heard on an output of its own:
+Windows does not hand over a Teams call by program (measured in Teams calls). Teams side:
+Settings → Devices → Microphone = **CABLE Output**, Speaker = an output nobody hears (the
+sound output of a monitor without speakers; not muted and not turned all the way down, or
+Teams plays the call as silence), Secondary ringer = your headset. Tarjuman side: nothing to
+choose, **Automatic** finds the output Teams plays the call on (or choose **What plays on**
+that output), and plays you the call under the translation. Details:
+[TEAMS-SETUP.md](TEAMS-SETUP.md).
 
 ### Zoom
 

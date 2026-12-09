@@ -17,9 +17,10 @@
  */
 
 import type { LangCode } from './languages';
+import type { RoomMember, RoomSaying } from './room';
 import type { ChannelId, SessionSettings } from './settings';
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 export const WS_PATH = '/ws';
 
@@ -116,7 +117,18 @@ export interface ServerInfo {
   keysWritable: boolean;
   /** True when the server requires an access token (hosted deployments). */
   authRequired: boolean;
+  /**
+   * True when the address of a room hub was set for this installation (`ROOM_SERVER`): people
+   * then only type the name of their room.
+   */
+  roomPreset: boolean;
 }
+
+/**
+ * Where this session stands with its room (see `shared/room.ts`): `off` when it is in none,
+ * `failed` when the hub cannot be reached or refused (it is tried again; `detail` says why).
+ */
+export type RoomState = 'off' | 'connecting' | 'joined' | 'failed';
 
 // ---------------------------------------------------------------------------------------
 // Browser -> server
@@ -127,8 +139,33 @@ export type ClientMessage =
   | { type: 'session.update'; settings: SessionSettings }
   /** Forget the conversation memory used as translation context. */
   | { type: 'session.reset' }
-  /** Typed text, interpreted exactly like a spoken utterance on `channel`. */
-  | { type: 'utterance.text'; id: string; channel: ChannelId; text: string }
+  /**
+   * Text, interpreted like a spoken utterance on `channel`: typed by the person, or said by
+   * a member of the room and passed on as text. For the latter it comes with what is known
+   * about it: its language (`lang`, otherwise the channel's own), the translations its
+   * speaker's app already made, and whether it is spoken to the listener (`voice`). Left out,
+   * a translation is spoken and a text that already is in the listener's language is not.
+   */
+  | {
+      type: 'utterance.text';
+      id: string;
+      channel: ChannelId;
+      text: string;
+      lang?: LangCode;
+      translations?: Partial<Record<LangCode, string>>;
+      voice?: boolean;
+    }
+  /**
+   * Join the room `code` under `name`, leaving the one joined before. `server` and `token`
+   * say where the hub is; without them the installation's own setting is used.
+   */
+  | { type: 'room.join'; code: string; name: string; server?: string; token?: string }
+  | { type: 'room.leave' }
+  /**
+   * `active`: this person is in the call (their app listens, or their microphone is on).
+   * `audible`: the call hears them at this moment.
+   */
+  | { type: 'room.presence'; active: boolean; audible: boolean }
   /**
    * Abandon an utterance that is still being processed, or withdraw one that was sent ahead
    * (`AudioUtteranceHeader.early`) because the speaker went on talking.
@@ -204,6 +241,11 @@ export type DropReason =
   | 'hallucination'
   | 'too_short'
   | 'too_long'
+  /**
+   * The call's sound repeated a sentence that a member of the room had already sent as
+   * text (see `sameSaying` in shared/room.ts).
+   */
+  | 'duplicate'
   | 'cancelled';
 
 export type ErrorCode =
@@ -242,7 +284,10 @@ export type ServerMessage =
       type: 'utterance.translation';
       id: string;
       channel: ChannelId;
-      /** Keyed by language; always contains the channel's target language. */
+      /**
+       * Keyed by language. Contains the channel's target language, unless the sentence
+       * already was in it: then it holds the caption languages only, and may be empty.
+       */
       translations: Partial<Record<LangCode, string>>;
       provider: string;
       ms: number;
@@ -275,6 +320,17 @@ export type ServerMessage =
       message: string;
     }
   | { type: 'providers.status'; providers: Record<ProviderKind, ProviderStatus[]> }
+  /** The room this session is in, and who else is. `you` is this session's own member id. */
+  | {
+      type: 'room.state';
+      state: RoomState;
+      code: string | null;
+      you: string | null;
+      members: RoomMember[];
+      detail?: string;
+    }
+  /** A member of the room said something; `from` is their member id. */
+  | { type: 'room.said'; from: string; name: string; saying: RoomSaying }
   | { type: 'live.state'; channel: ChannelId; state: LiveState; detail?: string }
   /**
    * The live engine's running words on `channel`: what it hears (`source`) or what it is

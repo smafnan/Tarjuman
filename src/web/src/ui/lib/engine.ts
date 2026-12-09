@@ -23,6 +23,8 @@ export interface EngineSituation {
   liveNote: string | null;
   /** Whether the side's capture is running: before that, nothing can have gone wrong yet. */
   capturing: boolean;
+  /** The side is heard in the language it is spoken in: neither engine has anything to interpret. */
+  untranslated?: boolean;
 }
 
 export interface EngineLine {
@@ -44,7 +46,7 @@ export interface LiveObstacle {
  * server's own reason wins over a session's: with no live model there is nothing to retry.
  */
 export function liveObstacle(situation: EngineSituation): LiveObstacle | null {
-  if (situation.engine !== 'live') return null;
+  if (situation.engine !== 'live' || situation.untranslated) return null;
   const { server, live, liveNote, capturing } = situation;
   if (server && !server.available) {
     return { kind: 'server', reason: server.detail?.trim() || 'no live model is set up' };
@@ -63,6 +65,9 @@ function asSentence(text: string): string {
 /** The one line beside the engine switch: what the chosen way does for this side. */
 export function engineLine(situation: EngineSituation): EngineLine {
   const who = situation.channel === 'outgoing' ? 'you talk' : 'they talk';
+  if (situation.untranslated) {
+    return { text: 'Not used while you hear them in their own language.', tone: 'plain' };
+  }
   if (situation.engine === 'sentence') {
     return { text: 'Speaks after each sentence; most exact.', tone: 'plain' };
   }
@@ -80,7 +85,7 @@ export function engineLine(situation: EngineSituation): EngineLine {
  * add (sentence by choice, or live that has not answered yet).
  */
 export function engineStatus(situation: EngineSituation): string | null {
-  if (!situation.capturing || situation.engine !== 'live') return null;
+  if (!situation.capturing || situation.engine !== 'live' || situation.untranslated) return null;
   if (liveObstacle(situation)) return 'Sentence by sentence';
   if (situation.live === 'connecting') return 'Connecting live';
   if (situation.live === 'ready') return 'Live';

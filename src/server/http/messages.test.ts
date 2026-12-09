@@ -123,3 +123,58 @@ describe('live audio headers from the browser', () => {
     expect(parseLiveAudioHeader({ type: 'live.audio' }, 3_200).ok).toBe(false);
   });
 });
+
+describe('room messages from the browser', () => {
+  const parse = (message: unknown) => parseClientMessage(JSON.stringify(message));
+
+  it('accepts text with its language, translations and the wish to say it as it is', () => {
+    const message = {
+      type: 'utterance.text',
+      id: 't1',
+      channel: 'incoming',
+      text: 'Guten Morgen zusammen.',
+      lang: 'ur',
+      translations: { en: 'Good morning.' },
+      voice: true,
+    };
+    expect(parse(message)).toEqual({ ok: true, value: message });
+  });
+
+  it('still accepts plain typed text', () => {
+    expect(parse({ type: 'utterance.text', id: 't1', channel: 'outgoing', text: 'Hallo' }).ok).toBe(true);
+  });
+
+  it('refuses text in an unknown language or with a translation into one', () => {
+    const base = { type: 'utterance.text', id: 't1', channel: 'incoming', text: 'Bonjour' };
+    expect(parse({ ...base, lang: 'fr' }).ok).toBe(false);
+    expect(parse({ ...base, translations: { fr: 'Bonjour' } }).ok).toBe(false);
+    expect(parse({ ...base, voice: 'yes' }).ok).toBe(false);
+  });
+
+  it('accepts room.join with and without a server', () => {
+    expect(parse({ type: 'room.join', code: 'weekly', name: 'Anna' })).toEqual({
+      ok: true,
+      value: { type: 'room.join', code: 'weekly', name: 'Anna' },
+    });
+    expect(
+      parse({ type: 'room.join', code: 'weekly', name: 'Anna', server: 'hub.example.com', token: 'secret' })
+        .ok,
+    ).toBe(true);
+    expect(parse({ type: 'room.join', code: '', name: 'Anna' }).ok).toBe(false);
+    expect(parse({ type: 'room.join', code: 'weekly' }).ok).toBe(false);
+  });
+
+  it('accepts room.leave', () => {
+    expect(parse({ type: 'room.leave' })).toEqual({ ok: true, value: { type: 'room.leave' } });
+  });
+
+  it('accepts room.presence with two booleans and refuses anything else', () => {
+    expect(parse({ type: 'room.presence', active: true, audible: false })).toEqual({
+      ok: true,
+      value: { type: 'room.presence', active: true, audible: false },
+    });
+    expect(parse({ type: 'room.presence', active: 'yes', audible: false }).ok).toBe(false);
+    expect(parse({ type: 'room.presence', active: true, audible: 1 }).ok).toBe(false);
+    expect(parse({ type: 'room.presence', active: true }).ok).toBe(false);
+  });
+});

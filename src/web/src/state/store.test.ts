@@ -6,6 +6,7 @@ import {
   clearTranscript,
   DEFAULT_LOCAL_SETTINGS,
   fitToEnvironment,
+  initialState,
   MAX_TRANSCRIPT_ENTRIES,
   patchChannel,
   patchEntry,
@@ -20,6 +21,7 @@ function entry(index: number, fields: Partial<TranscriptEntry> = {}): Transcript
   return {
     id: `u${index}`,
     channel: 'outgoing',
+    speaker: null,
     createdAt: 1_000 + index,
     typed: false,
     status: 'done',
@@ -257,5 +259,56 @@ describe('the program that is listened to, as a saved setting', () => {
 
   it('still refuses a source that does not exist', () => {
     expect(incoming({ sourceKind: 'radio' }).sourceKind).toBe('display');
+  });
+});
+
+describe('the room, as a saved setting', () => {
+  const room = (patch: unknown) => sanitizeLocalSettings({ room: patch }).room;
+
+  it('starts empty', () => {
+    expect(sanitizeLocalSettings(undefined).room).toEqual({ name: '', code: '', server: '', token: '' });
+    expect(sanitizeLocalSettings({}).room).toEqual({ name: '', code: '', server: '', token: '' });
+  });
+
+  it('keeps what was typed', () => {
+    const saved = { name: 'Bilal', code: 'standup', server: 'wss://hub.example/room', token: 'abc' };
+    expect(room(saved)).toEqual(saved);
+  });
+
+  it('cuts the name to 40, the room to 64, the server and the token to 300 characters', () => {
+    const long = room({
+      name: 'n'.repeat(100),
+      code: 'c'.repeat(100),
+      server: 's'.repeat(400),
+      token: 't'.repeat(400),
+    });
+    expect(long.name).toHaveLength(40);
+    expect(long.code).toHaveLength(64);
+    expect(long.server).toHaveLength(300);
+    expect(long.token).toHaveLength(300);
+  });
+
+  it('turns anything that is not text into nothing', () => {
+    expect(room({ name: 5, code: null, server: {}, token: ['x'] })).toEqual({
+      name: '',
+      code: '',
+      server: '',
+      token: '',
+    });
+  });
+
+  it('falls back to nothing when the saved room is not an object', () => {
+    expect(sanitizeLocalSettings({ room: 'standup' }).room).toEqual({
+      name: '',
+      code: '',
+      server: '',
+      token: '',
+    });
+  });
+});
+
+describe('the room of a fresh page', () => {
+  it('is not joined', () => {
+    expect(initialState().room).toEqual({ state: 'off', code: null, you: null, members: [], detail: null });
   });
 });

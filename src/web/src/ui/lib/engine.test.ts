@@ -56,6 +56,18 @@ describe('engineLine', () => {
   });
 });
 
+describe('a side that is heard in its own language', () => {
+  it('says that the engine is not used, and never warns', () => {
+    const idle = situation({ untranslated: true, live: 'unavailable', liveNote: 'No key.' });
+    expect(engineLine(idle)).toEqual({
+      text: 'Not used while you hear them in their own language.',
+      tone: 'plain',
+    });
+    expect(liveObstacle(idle)).toBeNull();
+    expect(engineStatus(idle)).toBeNull();
+  });
+});
+
 describe('liveObstacle', () => {
   it('prefers the server over the session', () => {
     expect(

@@ -2426,6 +2426,11 @@
   min-width: 160px;
 }
 
+/* Fields of which one may carry a note underneath: their labels stay on one line. */
+.row--top {
+  align-items: start;
+}
+
 /* Headings inside a dialog: the dialog title's lettering, a size down. */
 .section-title,
 .card__title,

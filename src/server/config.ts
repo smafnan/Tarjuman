@@ -76,6 +76,12 @@ const envSchema = z.object({
   LIVE_ENGINE: onOff,
   /** Model id of the live engine, when the default has been retired or a newer one is to be tried. */
   LIVE_MODEL: z.string().optional(),
+  /**
+   * The room hub of the office (see src/shared/room.ts) and its token, set once for an
+   * installation so that people only type the name of their room.
+   */
+  ROOM_SERVER: z.string().optional(),
+  ROOM_TOKEN: z.string().optional(),
   /** Directory of the built web app. */
   WEB_DIR: z.string().optional(),
   /**
@@ -116,6 +122,8 @@ export interface AppConfig {
   webDir: string;
   /** Origin of the reverse proxy in front of the server, when there is one. */
   publicOrigin: string | undefined;
+  /** The installation's own room hub, where one was set. */
+  room: { server: string | undefined; token: string | undefined };
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
@@ -172,5 +180,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, baseDir: string
     live: { enabled: e.LIVE_ENGINE ?? true, model: e.LIVE_MODEL?.trim() || undefined },
     webDir: path.resolve(baseDir, e.WEB_DIR ?? 'dist/web'),
     publicOrigin: e.PUBLIC_ORIGIN,
+    room: { server: e.ROOM_SERVER?.trim() || undefined, token: e.ROOM_TOKEN?.trim() || undefined },
   };
 }

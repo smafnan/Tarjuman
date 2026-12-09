@@ -54,6 +54,7 @@ export const DEFAULT_LOCAL_SETTINGS: LocalSettings = {
   pauseMs: 650,
   browserTtsFallback: true,
   callApp: 'teams-web',
+  room: { name: '', code: '', server: '', token: '' },
   ui: { theme: 'dark', urduFont: 'nastaliq', captionScale: 1 },
 };
 
@@ -96,6 +97,7 @@ export function sanitizeLocalSettings(input: unknown): LocalSettings {
   const out = isPlainObject(raw.outgoing) ? raw.outgoing : {};
   const inc = isPlainObject(raw.incoming) ? raw.incoming : {};
   const ui = isPlainObject(raw.ui) ? raw.ui : {};
+  const room = isPlainObject(raw.room) ? raw.room : {};
   return {
     version: 1,
     session: sanitizeSessionSettings(raw.session ?? d.session),
@@ -123,6 +125,12 @@ export function sanitizeLocalSettings(input: unknown): LocalSettings {
     pauseMs: num(raw.pauseMs, d.pauseMs, PAUSE_MS_MIN, PAUSE_MS_MAX),
     browserTtsFallback: bool(raw.browserTtsFallback, d.browserTtsFallback),
     callApp: oneOf(raw.callApp, CALL_APPS, d.callApp),
+    room: {
+      name: str(room.name, '').slice(0, 40),
+      code: str(room.code, '').slice(0, 64),
+      server: str(room.server, '').slice(0, 300),
+      token: str(room.token, '').slice(0, 300),
+    },
     ui: {
       theme: oneOf(ui.theme, ['system', 'light', 'dark'] as const, d.ui.theme),
       urduFont: oneOf(ui.urduFont, ['nastaliq', 'naskh'] as const, d.ui.urduFont),
@@ -225,6 +233,7 @@ export function initialState(): AppState {
     server: null,
     providers: { stt: [], mt: [], tts: [] },
     channels: { outgoing: initialChannelRuntime(), incoming: initialChannelRuntime() },
+    room: { state: 'off', code: null, you: null, members: [], detail: null },
     transcript: [],
     interpreted: 0,
     lastDelayMs: null,

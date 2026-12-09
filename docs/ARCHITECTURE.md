@@ -9,6 +9,7 @@ src/shared/   contracts used by both sides: wire protocol, settings, REST shapes
 src/server/   Fastify + WebSocket server: providers, fallback chains, per-call pipeline
 src/web/      React application: audio capture, speech segmentation, mixing, interface
 src/desktop/  Windows app (Electron): window, engine process, bridge, listening to one program
+src/server/room/  rooms: the hub and the app's link to it (src/shared/room.ts is their protocol)
 ```
 
 ## The shape of the problem
@@ -492,6 +493,26 @@ page: AudioWorklet pcm-source.js ─▶ MediaStreamDestination ─▶ the same c
 1. The helper captures with Windows' "process loopback" (Windows 10 version 2004 or newer):
    the sound of one program together with everything it started, and never Tarjuman's own
    voice. "Everything this computer plays" is the same call with Tarjuman's process excluded.
+   The Teams desktop app reaches neither (measured 2026-12-09 in Teams calls: the call's
+   mixer entry moved, while captures of Teams, of its process that owns that entry, and of
+   everything except one program stayed at exact zero; the classic loopback of the output
+   Teams played on carried the call). For Teams the person sets Teams' speaker to an output
+   nobody hears. Choosing Teams as the program, or automatic while Teams runs, then starts
+   `capture --follow ms-teams.exe` (`HEARD_ONLY_ON_AN_OUTPUT` in `src/shared/desktop.ts`):
+   twice a second the helper looks at the mixer entries of every output, and listens to the
+   output on which an entry of Teams' process tree is playing, never the output the page
+   names as its own (`avoidOutput`) nor one where Tarjuman's own processes play (except the
+   helper itself: listening to an output gives it an entry there, measured). Teams opens
+   those entries only when the call starts, so the capture usually begins before there is
+   anything to find. An `output` event says where it listens, or that Teams plays only on an
+   avoided output (after four seconds, longer than a chime at the start of a call). "What
+   plays on" an output (`outputTarget`) captures one named output the same way
+   (`--device NAME`). Either way the output is left as it is: Teams plays the call as
+   silence on an output that is muted or turned all the way down (measured in a Teams call,
+   although the loopback of an output is not affected by its mute or volume when another
+   program plays there). The helper reports such an output (`silenced`, passed on as a
+   `muted` event with the output's name) and the page warns. The page replays the original
+   under the translation (`suppressesLocalPlayback`).
 2. It writes 16-bit mono samples at 48 kHz to its standard output. The main process cuts the
    byte stream into whole samples (a pipe may hand over half of one, which would turn speech
    into noise) and posts them on a `MessagePort` that goes straight to the page, so the
@@ -605,6 +626,131 @@ no hidden server to find and end, the window is the page, the app ends with its 
 and the single-instance lock takes the place of asking `/api/health` whether Tarjuman already
 runs. The flags `--open` and `--exit-when-idle` of `src/server/index.ts`, and
 `start-tarjuman.cmd` (`scripts/launch.mjs`), remain for the browser version.
+
+## Rooms (`src/shared/room.ts`, `src/server/room/`)
+
+### Why
+
+A call carries one sound per speaker. Someone who speaks Urdu and lets the call hear German
+is German for everybody. People without Tarjuman get exactly that, and nothing can be done
+for them from here. Colleagues who have Tarjuman could each get their own language, but
+their apps would only have the call's sound, which is already a translation: a translation
+of a translation, with the errors of both.
+
+In a room the apps pass each other what was really said. The speaker's app sends the
+sentence as it understood it (its text and language, and the translations it made anyway),
+and every other app turns that into its owner's language. That is one translation from the
+original, whatever each person chose.
+
+### The three parties
+
+- **The page** (`controller.ts`, `RoomDialog.tsx`) decides when to join and leave, tells its
+  server whether this person is in a call and heard in it, and hands a colleague's sentence
+  to the pipeline as text. It never talks to the hub.
+- **The app's own server** (`room/link.ts`, one `RoomLink` per session) is the room member.
+  It keeps the connection to the hub, retries while the person wants to be in the room (after
+  2, 4, 8, 15, then every 30 seconds), and remembers the sentences it received for 30 seconds.
+- **The hub** (`room/hub.ts`, `room/hubServer.ts`, started by `src/server/hub.ts`) holds rooms
+  and members and passes messages between members of one room. It has no providers and no
+  keys. It does not look at audio and keeps no sentence longer than it takes to send it on.
+
+### The two protocols
+
+Page to its server is the wire protocol of `src/shared/protocol.ts`, now version 4. New
+messages: `room.join` (code, name, and optionally the hub's address and token), `room.leave`
+and `room.presence` (`active`, `audible`) from the page; `room.state` and `room.said` to the
+page. `utterance.text` also carries the sentence's language, its translations and whether
+to speak it. `ServerInfo.roomPreset` says that the installation has its own hub (`ROOM_SERVER`).
+A dropped sentence can have the reason `duplicate`.
+
+Server to hub is `src/shared/room.ts`, with its own `ROOM_PROTOCOL` (1), on the path `/room`.
+Member to hub: `hello` (protocol, name, spoken language), `presence` and `said`. Hub to
+member: `welcome`, `members`, `said` and `error`. The hub checks the protocol in `hello` and
+sends the member away on a mismatch, so an old app is told to update rather than ignored.
+Everything from the network is parsed with `parseRoomClientMessage` and
+`parseRoomServerMessage`; limits are in `ROOM_LIMITS` (50 members, 1,200 characters a
+sentence, 600 messages a minute).
+
+The hub refuses a connection that carries an `Origin` header (a web page), and one without
+the right bearer token, which is compared in constant time.
+
+### How a sentence travels
+
+1. A person speaks. Their app interprets it as always, and its server calls `RoomLink.say`
+   with the sentence: text, language, translations, and `callLang`, the language the call
+   hears it in (the speaker's own when their own voice goes into the call, the language of
+   the translated voice otherwise).
+2. The hub sends it to every other member that is `active` (in a call). A member that is not
+   in a call neither sends nor receives sentences, so someone who forgot to leave a room hears
+   nothing of a later meeting that uses its name.
+3. The receiving server passes it to its page (`room.said`) and remembers its text.
+4. The page sends `utterance.text` on the incoming channel, with the speaker's language and
+   translations. The pipeline translates from the original unless a translation into this
+   listener's language came with it. A sentence already in the listener's language is not
+   translated. Whether the listener's app speaks a sentence is the page's decision (`voice`
+   in `utterance.text`, from `hearFromRoom`): it does when the call does not carry the
+   sentence in the listener's language (`callLang`). When the call does, a sentence said in
+   that language is left to the speaker's own voice, and a translation is still spoken as
+   long as the listener's app keeps the call low under its translated voice. The sentence
+   shows under the speaker's name, also in the floating captions.
+
+### How a repeat through the call's sound is avoided
+
+The same sentence also reaches a listener as sound through the call, and their app would
+recognise and translate it a second time. Two measures:
+
+- **The gate.** `updateGates` in `controller.ts` closes the incoming channel while a member of
+  the room other than this person is `audible` (heard in the call), and for `ROOM_TAIL_MS`
+  (1.2 s) afterwards, because the call delivers the voice a little after the member's app says
+  they have stopped. A member is audible only while `active`; the hub enforces that.
+- **`sameSaying`.** What the recognizer still writes down from the incoming channel is compared
+  with the sentences and translations received in the last 30 seconds
+  (`RoomLink.repeats`). If at least 70 % of its words appear there, and it has at least three
+  words, it is dropped with the reason `duplicate`, and shown nowhere. Short remarks such as
+  "Ja." never count as a repeat.
+
+Both depend on timing, between the presence message, the sentence and the sound of the call.
+They have been tested with two app instances on one computer and typed text, not in a real
+meeting of several people.
+
+### What the hub does not do
+
+It has no accounts: everyone with the token can join any room whose name they know. It does
+not translate, store, replay or log sentences; its health answer (`/api/health`) gives only
+the numbers of rooms and members. It does not decide who is heard in the call: each app says
+so for itself. It does not detect languages: each sentence arrives with the language its
+speaker's app was set to.
+
+## Personal language choices (`src/web/src/ui/lib/languages.ts`)
+
+A person has four language settings, two on each side:
+
+| Setting              | Where it is stored                                                  |
+| -------------------- | ------------------------------------------------------------------- |
+| I speak              | `channels.outgoing.sourceLang`                                      |
+| The call hears me in | `channels.outgoing.targetLang`, or my own voice (see below)         |
+| They speak           | `channels.incoming.sourceLang`                                      |
+| I hear them in       | `channels.incoming.targetLang`; `channels.incoming.speak` for voice |
+
+In a call between two languages the sides mirror each other: what they speak is what the
+call hears me in, and what I speak is what I hear them in. `isMirrored` tests exactly that.
+While it holds, the menus in the top bar change the pair (`pairPatch`, `choosePair`) and the
+swap button works. Once someone has made their own choices (`spokenPatch` when not mirrored,
+`callPatch`, `hearPatch`) each menu changes its own side only and the swap button is hidden.
+
+"My own voice" is `outgoing.speak = false` with the microphone's pass-through at full level:
+the microphone goes through the virtual cable untouched, so the calling app notices nothing,
+and the person's words are still written down and sent to the room. A language for "the call
+hears me in" brings the translated voice back and takes the pass-through out. On the
+incoming side the `speak` switch decides between a spoken translation and the call's own
+voice with captions; with it off, the desktop app does not turn the calling program down.
+
+"I hear them in" may be the language they speak. This is the one case in which a channel's
+`targetLang` equals its `sourceLang`, and only the incoming channel may be set so
+(`sanitizeSessionSettings`; `followsOriginal` tests for it). Nothing of the call's sound is
+translated then, apart from further caption languages; the live engine is not used for that
+side (`engineOf`), and the calling program keeps its volume. What colleagues in a room say
+in other languages is still turned into that language.
 
 ## Decisions and their reasons
 

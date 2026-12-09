@@ -14,9 +14,11 @@ import type {
   LiveState,
   ProviderKind,
   ProviderStatus,
+  RoomState,
   ServerInfo,
   UtteranceTimings,
 } from '../../../shared/protocol';
+import type { RoomMember } from '../../../shared/room';
 import type { ChannelId, SessionSettings } from '../../../shared/settings';
 
 // ---------------------------------------------------------------------------------------
@@ -105,6 +107,20 @@ export interface UiSettings {
   captionScale: number;
 }
 
+/**
+ * The room of a meeting (see shared/room.ts): what the person typed last, so that joining the
+ * next meeting is one press. Whether they are in a room is not a setting: it ends with the app.
+ */
+export interface RoomLocalSettings {
+  /** The name the colleagues see. */
+  name: string;
+  /** The name of the room, as the people of a meeting agreed on it. */
+  code: string;
+  /** Address and token of the hub; empty where the installation has its own. */
+  server: string;
+  token: string;
+}
+
 export interface LocalSettings {
   /** Version of this schema, for migrations of persisted data. */
   version: 1;
@@ -124,6 +140,7 @@ export interface LocalSettings {
   browserTtsFallback: boolean;
   /** The calling app the setup guide gives its steps for. */
   callApp: CallApp;
+  room: RoomLocalSettings;
   ui: UiSettings;
 }
 
@@ -206,9 +223,27 @@ export const MAX_LIVE_CAPTION_CHARS = 220;
 
 export type EntryStatus = 'transcribing' | 'translating' | 'speaking' | 'done' | 'dropped' | 'error';
 
+/** This person's place in a room of colleagues' apps. */
+export interface RoomRuntime {
+  state: RoomState;
+  /** The room's name as the hub knows it; null outside a room. */
+  code: string | null;
+  /** This person's own member id. */
+  you: string | null;
+  /** Everyone in the room, this person included. */
+  members: RoomMember[];
+  /** Why it failed, in words for the person. */
+  detail: string | null;
+}
+
 export interface TranscriptEntry {
   id: string;
   channel: ChannelId;
+  /**
+   * The colleague who said it, when it came as text through the room; null for what I said
+   * and for what was heard in the call's sound.
+   */
+  speaker: string | null;
   /** Epoch ms: end of speech, or when the text was submitted. */
   createdAt: number;
   /** True when typed instead of spoken. */
@@ -247,6 +282,8 @@ export interface AudioDevice {
 export interface DeviceState {
   inputs: AudioDevice[];
   outputs: AudioDevice[];
+  /** The name of the output that "System default" plays on, when the browser says. */
+  defaultOutput?: string;
   /** False until microphone permission is granted (labels are hidden before that). */
   labelsAvailable: boolean;
   /** False in browsers that cannot route audio to a chosen output device. */
@@ -274,6 +311,7 @@ export interface AppState {
   server: ServerInfo | null;
   providers: Record<ProviderKind, ProviderStatus[]>;
   channels: Record<ChannelId, ChannelRuntime>;
+  room: RoomRuntime;
   /** Oldest first. */
   transcript: TranscriptEntry[];
   /**
@@ -332,6 +370,10 @@ export interface AppController {
   refreshDevices(): Promise<void>;
   /** The programs that can be listened to right now (desktop app; an empty list elsewhere). */
   listAudioApps(): Promise<AudioAppList>;
+
+  /** Join the room named in the settings (`settings.room`), leaving the one joined before. */
+  joinRoom(): void;
+  leaveRoom(): void;
 
   /** Stop and discard translated speech that is queued or playing ("skip to live"). */
   flushPlayback(channel: ChannelId): void;

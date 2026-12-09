@@ -21,6 +21,10 @@ The measurements are read-aloud recordings, six per direction. What they cannot 
   the fall back to the sentence engine are tested with a fake model and for 11 minutes on the
   real service, not for hours.
 - Tune "Pause that ends a sentence" and the detection sensitivity for your rooms and headsets.
+- A real meeting of several people in a room (see [DEPLOYMENT.md](DEPLOYMENT.md)). The way the
+  apps avoid hearing a colleague twice, by closing the call's sound while a colleague is heard
+  and by comparing text, depends on timing, and has been tried only with two app instances on
+  one computer and typed text.
 
 ## 2. Sooner and more exact
 
@@ -50,7 +54,14 @@ What the measurements point to:
 - Interim captions while a sentence is still being spoken (live mode already shows the
   model's running words).
 - A glossary that learns: one click on a wrong term in the transcript adds a correction.
-- Speaker names in the transcript when several people share one side.
+- Speaker names in the transcript when several people share one side. Colleagues in a room
+  already appear by name; people without Tarjuman on the call do not.
+- Recognising the language of each sentence by itself, so that "They speak" is not one fixed
+  language. Recognition is pinned to a language on purpose: automatic detection turned Urdu
+  into Hindi too often.
+- Giving people without the app more than the one language each speaker sends. A call carries
+  one sound per speaker, so this needs a way to reach them outside the call, such as the shared
+  room link under "Easier setup".
 - Roman Urdu captions as an option.
 - A meeting summary and action items from the exported transcript.
 - Speech detection model v6, after comparing it with v5 on real recordings.
@@ -73,6 +84,8 @@ What the measurements point to:
 - Paid tiers for the providers already integrated (see [PROVIDERS.md](PROVIDERS.md)): Azure AI
   Speech in an EU region for voices, Gemini with billing for recognition, translation and the
   live engine. Free-tier data terms let Google use what is sent to it.
+- Accounts for the room hub. Today everyone who has its token can join any room whose name
+  they know.
 - Hosted deployment behind single sign-on, with per-user settings and usage reporting.
 - A data-protection review: processing agreements with the providers, a retention policy
   (today nothing is stored), consent wording for participants.

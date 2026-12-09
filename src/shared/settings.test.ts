@@ -8,6 +8,8 @@ import {
   MAX_GLOSSARY_TERM_CHARS,
   MAX_MEETING_CONTEXT_CHARS,
   sanitizeSessionSettings,
+  engineOf,
+  followsOriginal,
   SPEECH_RATE_MAX,
   SPEECH_RATE_MIN,
   translationTargets,
@@ -107,20 +109,22 @@ describe('sanitizeSessionSettings', () => {
     expect(result.channels.incoming).toEqual(DEFAULT_SESSION_SETTINGS.channels.incoming);
   });
 
-  it('never leaves a channel translating a language into itself', () => {
+  it('never leaves what I say translated into the language I say it in', () => {
     for (const lang of LANG_CODES) {
-      const result = sanitizeSessionSettings({
-        channels: {
-          outgoing: { sourceLang: lang, targetLang: lang },
-          incoming: { sourceLang: lang, targetLang: lang },
-        },
-      });
-      for (const channel of [result.channels.outgoing, result.channels.incoming]) {
-        expect(channel.sourceLang).toBe(lang);
-        expect(isLangCode(channel.targetLang)).toBe(true);
-        expect(channel.targetLang).not.toBe(lang);
-      }
+      const { outgoing } = sanitizeSessionSettings({
+        channels: { outgoing: { sourceLang: lang, targetLang: lang } },
+      }).channels;
+      expect(outgoing.sourceLang).toBe(lang);
+      expect(isLangCode(outgoing.targetLang)).toBe(true);
+      expect(outgoing.targetLang).not.toBe(lang);
     }
+  });
+
+  it('does not make the incoming side follow the original by a default that happens to clash', () => {
+    // Incoming defaults to target "ur"; only a chosen target may equal the source.
+    const result = sanitizeSessionSettings({ channels: { incoming: { sourceLang: 'ur' } } });
+    expect(result.channels.incoming.sourceLang).toBe('ur');
+    expect(result.channels.incoming.targetLang).not.toBe('ur');
   });
 
   it('repairs a clash that only appears after falling back to the default target', () => {
@@ -128,6 +132,26 @@ describe('sanitizeSessionSettings', () => {
     const result = sanitizeSessionSettings({ channels: { outgoing: { sourceLang: 'de' } } });
     expect(result.channels.outgoing.sourceLang).toBe('de');
     expect(result.channels.outgoing.targetLang).not.toBe('de');
+  });
+
+  it('lets the incoming side be heard in the language it is spoken in, and only that side', () => {
+    const result = sanitizeSessionSettings({
+      channels: {
+        outgoing: { sourceLang: 'de', targetLang: 'de' },
+        incoming: { sourceLang: 'de', targetLang: 'de', engine: 'live' },
+      },
+    });
+    expect(result.channels.outgoing.targetLang).not.toBe('de');
+    expect(result.channels.incoming).toMatchObject({ sourceLang: 'de', targetLang: 'de' });
+    expect(followsOriginal(result.channels.incoming)).toBe(true);
+    expect(followsOriginal(result.channels.outgoing)).toBe(false);
+    // Nothing is interpreted there, so the live engine is not what runs.
+    expect(engineOf(result.channels.incoming)).toBe('sentence');
+    expect(engineOf(DEFAULT_SESSION_SETTINGS.channels.incoming)).toBe('live');
+    // Only further captions are left to translate into.
+    expect(translationTargets(result, 'incoming')).toEqual(
+      result.captionLangs.filter((lang) => lang !== 'de'),
+    );
   });
 
   it('clamps the speech rate and replaces non-finite rates with 1', () => {
@@ -257,6 +281,30 @@ describe('translationTargets', () => {
     const custom = settings({ captionLangs: ['ur', 'de'] });
     custom.channels.outgoing = { ...custom.channels.outgoing, sourceLang: 'en', targetLang: 'ur' };
     expect(translationTargets(custom, 'outgoing')).toEqual(['ur', 'de']);
+  });
+});
+
+describe('translationTargets with the language the sentence is in', () => {
+  it('leaves the target out when the sentence already is in it', () => {
+    expect(translationTargets(DEFAULT_SESSION_SETTINGS, 'incoming', 'ur')).toEqual(['en']);
+  });
+
+  it('leaves an empty list when no caption language remains', () => {
+    expect(translationTargets(settings({ captionLangs: [] }), 'incoming', 'ur')).toEqual([]);
+    expect(translationTargets(settings({ captionLangs: ['ur'] }), 'incoming', 'ur')).toEqual([]);
+  });
+
+  it('leaves out a caption language the sentence is in, and keeps the target', () => {
+    expect(translationTargets(settings({ captionLangs: ['en', 'de'] }), 'incoming', 'en')).toEqual([
+      'ur',
+      'de',
+    ]);
+  });
+
+  it('behaves as before without it, and with the channel own source language', () => {
+    expect(translationTargets(DEFAULT_SESSION_SETTINGS, 'incoming')).toEqual(['ur', 'en']);
+    expect(translationTargets(DEFAULT_SESSION_SETTINGS, 'incoming', 'de')).toEqual(['ur', 'en']);
+    expect(translationTargets(DEFAULT_SESSION_SETTINGS, 'outgoing', 'ur')).toEqual(['de', 'en']);
   });
 });
 

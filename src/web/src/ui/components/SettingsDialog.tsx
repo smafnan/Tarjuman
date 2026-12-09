@@ -19,6 +19,7 @@ import type {
 } from '../../../../shared/api';
 import { LANG_CODES, LANGUAGES, type LangCode } from '../../../../shared/languages';
 import {
+  followsOriginal,
   MAX_GLOSSARY_ENTRIES,
   MAX_GLOSSARY_TERM_CHARS,
   MAX_MEETING_CONTEXT_CHARS,
@@ -32,7 +33,15 @@ import { controller } from '../controller';
 import { sessionChannelPatch } from '../lib/channels';
 import { engineLine, ENGINE_LABEL_LONG } from '../lib/engine';
 import { errorMessage } from '../lib/format';
-import { choosePair, pairOf, pairPatch, type PairSide } from '../lib/languages';
+import {
+  callChoice,
+  callPatch,
+  captionChoices,
+  hearPatch,
+  OWN_VOICE,
+  spokenPatch,
+  type CallChoice,
+} from '../lib/languages';
 import { PROVIDER_KIND_LABEL } from '../lib/providers';
 import { nextTab } from '../lib/tabs';
 import { Segmented, SelectField, Slider, Spinner, Switch } from './controls';
@@ -464,11 +473,13 @@ function MeetingContext() {
  */
 function EngineChoice({ channel }: { channel: ChannelId }) {
   const engine = useAppStore((state) => state.settings.session.channels[channel].engine);
+  const untranslated = useAppStore((state) => followsOriginal(state.settings.session.channels[channel]));
   const server = useAppStore((state) => state.server?.live ?? null);
   const runtime = useAppStore((state) => state.channels[channel]);
   const line = engineLine({
     channel,
     engine,
+    untranslated,
     server,
     live: runtime.live,
     liveNote: runtime.liveNote,
@@ -541,48 +552,107 @@ function Engines() {
   );
 }
 
+/**
+ * A person's own languages: what they speak and what the call hears from them, what the
+ * others speak and what they hear of it. In a call between two languages the first choice of
+ * each row is enough, and the other follows; in a meeting of many, each is chosen freely.
+ */
 function LanguagesTab() {
-  const session = useAppStore((state) => state.settings.session);
-  const pair = pairOf(session);
-  const mine = pair.mine;
-  const theirs = pair.theirs;
-  // All three are offered on both sides: choosing the one the other side has swaps the two.
-  const options = LANG_CODES.map((code) => ({
+  const settings = useAppStore((state) => state.settings);
+  const session = settings.session;
+  const { outgoing, incoming } = session.channels;
+  const named = (code: LangCode) => ({
     value: code,
     label: `${LANGUAGES[code].name} · ${LANGUAGES[code].nativeName}`,
-  }));
+  });
+  const spoken = LANG_CODES.map(named);
+  const forTheCall = [
+    ...LANG_CODES.filter((code) => code !== outgoing.sourceLang).map((code) => ({
+      value: code as string,
+      label: `${LANGUAGES[code].name} · translated voice`,
+    })),
+    { value: OWN_VOICE as string, label: 'My own voice · not translated' },
+  ];
+  // The language they speak is a choice too: they are then heard as they are.
+  const forMe = LANG_CODES.map((code) =>
+    code === incoming.sourceLang
+      ? { value: code, label: `${LANGUAGES[code].name} · their own voice, not translated` }
+      : named(code),
+  );
+  const asTheyAre = incoming.targetLang === incoming.sourceLang;
+  const theirs = LANGUAGES[incoming.sourceLang].name;
+  const captions = captionChoices(session);
+  const call = callChoice(session);
 
-  const captionChoices = LANG_CODES.filter((code) => code !== mine && code !== theirs);
-
-  const choose = (side: PairSide, lang: LangCode) => {
-    const patch = pairPatch(session, choosePair(pair, side, lang));
+  const apply = (patch: ReturnType<typeof spokenPatch>) => {
     if (patch) controller().updateSettings(patch);
   };
 
   return (
     <div className="stack">
-      <div className="row">
+      <div className="row row--top">
         <SelectField
           label="I speak"
-          value={mine}
-          options={options}
-          onChange={(value) => choose('mine', value as LangCode)}
+          value={outgoing.sourceLang}
+          options={spoken}
+          onChange={(value) => apply(spokenPatch(session, 'mine', value as LangCode, false))}
         />
         <SelectField
-          label="They speak"
-          value={theirs}
-          options={options}
-          onChange={(value) => choose('theirs', value as LangCode)}
+          label="The call hears me in"
+          value={call}
+          options={forTheCall}
+          onChange={(value) => apply(callPatch(settings, value as CallChoice))}
+          note={
+            call === OWN_VOICE
+              ? 'Your own voice goes into the call as it is. Your words are still written down.'
+              : undefined
+          }
         />
       </div>
+      <div className="row row--top">
+        <SelectField
+          label="They speak"
+          value={incoming.sourceLang}
+          options={spoken}
+          onChange={(value) => apply(spokenPatch(session, 'theirs', value as LangCode, false))}
+          note="The language of the people in the call who do not use Tarjuman."
+        />
+        <SelectField
+          label="I hear them in"
+          value={incoming.targetLang}
+          options={forMe}
+          onChange={(value) => apply(hearPatch(session, value as LangCode))}
+          note={
+            asTheyAre
+              ? `People who speak ${theirs} are heard as they are. Nothing of what they say is translated.`
+              : undefined
+          }
+        />
+      </div>
+      <Switch
+        checked={incoming.speak}
+        onChange={(speak) => controller().updateSettings(sessionChannelPatch('incoming', { speak }))}
+        label={
+          asTheyAre
+            ? `Speak colleagues in my room to me in ${theirs}`
+            : 'Speak their words to me in that language'
+        }
+        note={
+          asTheyAre
+            ? `For colleagues who speak another language, unless the call already hears them in ${theirs}.`
+            : incoming.speak
+              ? undefined
+              : 'You hear their own voice and read the captions.'
+        }
+      />
 
       <Engines />
 
-      {captionChoices.length > 0 ? (
+      {captions.length > 0 ? (
         <fieldset className="segmented">
           <legend className="field__label">Also show captions in</legend>
           <div className="checks">
-            {captionChoices.map((code) => (
+            {captions.map((code) => (
               <label key={code} className="check">
                 <input
                   type="checkbox"

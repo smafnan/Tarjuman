@@ -68,15 +68,34 @@ export async function listDevices(): Promise<DeviceState> {
   const outputs = real
     .filter((info) => info.kind === 'audiooutput')
     .map((info, i) => toAudioDevice(info, i, 'Speaker'));
+  const defaultOutput = defaultOutputName(all);
   return {
     inputs,
     outputs,
+    ...(defaultOutput ? { defaultOutput } : {}),
     // Browsers hide labels until the page has been granted microphone access.
     labelsAvailable: all.some((info) => info.label !== ''),
     ...capabilities,
   };
 }
 
+/** Chromium names its "default" entry after the output it stands for: "Default - Speakers (…)". */
+export function defaultOutputName(
+  all: readonly Pick<MediaDeviceInfo, 'deviceId' | 'kind' | 'label'>[],
+): string | undefined {
+  const entry = all.find((info) => info.kind === 'audiooutput' && info.deviceId === 'default');
+  const name = entry?.label.replace(/^Default\s*-\s*/i, '').trim();
+  return name || undefined;
+}
+
 export function findDevice(devices: readonly AudioDevice[], deviceId: string): AudioDevice | undefined {
   return devices.find((device) => device.deviceId === deviceId);
+}
+
+/** The name of the output a channel plays on: the one chosen, or the system default. */
+export function playsOnName(
+  state: Pick<DeviceState, 'outputs' | 'defaultOutput'>,
+  sinkId: string,
+): string | undefined {
+  return sinkId ? findDevice(state.outputs, sinkId)?.label : state.defaultOutput;
 }

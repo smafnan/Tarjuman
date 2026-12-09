@@ -358,6 +358,7 @@ export class FakeWebSocket {
         voices: [],
         keysWritable: true,
         authRequired: false,
+        roomPreset: false,
       },
     });
   }

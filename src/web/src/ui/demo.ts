@@ -56,6 +56,7 @@ const SERVER: ServerInfo = {
   version: '2.0.3',
   protocol: 1,
   keysWritable: true,
+  roomPreset: false,
   authRequired: false,
   live: { available: true, label: 'Google · gemini-3.5-live-translate-preview' },
   providers: {
@@ -123,6 +124,7 @@ function entry(index: number, fields: Partial<TranscriptEntry>): TranscriptEntry
   return {
     id: `demo${index}`,
     channel: 'outgoing',
+    speaker: null,
     createdAt: Date.now() - (9 - index) * 21_000,
     typed: false,
     status: 'done',
@@ -442,6 +444,8 @@ function standIn(): AppController {
     unlockDeviceLabels: later,
     refreshDevices: later,
     listAudioApps: async () => ({ supported: false, apps: [] }),
+    joinRoom: nothing,
+    leaveRoom: nothing,
     flushPlayback: nothing,
     resumeAudio: async () =>
       useAppStore.setState((state) => ({

@@ -12,7 +12,7 @@ import {
 } from '../shared/protocol';
 import type { AppConfig } from './config';
 import { KeyStore, type KeyDefinition } from './keys';
-import type { PipelineChains, RecognizerRoles } from './pipeline/session';
+import type { PipelineChains, RecognizerRoles, RoomAccess } from './pipeline/session';
 import { FallbackChain } from './providers/chain';
 import { GeminiAudioSttProvider, GeminiMtProvider, GemmaMtProvider } from './providers/gemini';
 import { GeminiLiveProvider } from './providers/live/geminiLive';
@@ -20,6 +20,7 @@ import { MockLiveProvider, MockMtProvider, MockSttProvider, MockTtsProvider } fr
 import { MyMemoryProvider } from './providers/mt/myMemory';
 import { OpenAiCompatMtProvider } from './providers/mt/openaiCompat';
 import { createHttpClient, proxyUrl, type HttpClient } from './providers/net';
+import { roomConnector } from './room/socket';
 import { GroqWhisperProvider } from './providers/stt/groqWhisper';
 import { AzureTtsProvider } from './providers/tts/azure';
 import { EdgeTtsProvider } from './providers/tts/edge';
@@ -309,6 +310,8 @@ export interface Services {
   readonly config: AppConfig;
   readonly keys: KeyStore;
   readonly chains: PipelineChains;
+  /** How sessions reach a room hub (see src/shared/room.ts). */
+  readonly room: RoomAccess;
   /** Configuration problems worth showing at start-up (e.g. unknown provider ids). */
   readonly warnings: readonly string[];
   info(): ServerInfo;
@@ -538,6 +541,11 @@ export async function createServices(
     config,
     keys,
     chains: { stt, mt, tts, sttRank, recognizerMayTranslate, sttHedgeMs, recognizers, live, liveNote },
+    room: {
+      // Node's WebSocket client does not pick up a proxy from the environment by itself.
+      connect: roomConnector(proxyUrl(env.https_proxy?.trim() || env.HTTPS_PROXY?.trim() || '')),
+      defaults: config.room,
+    },
     // Read when asked: a problem with the key file can also turn up later, when a key is saved.
     get warnings() {
       return [...warnings, ...keys.problems];
@@ -553,6 +561,7 @@ export async function createServices(
       voices: voices(),
       keysWritable: config.keysWritable,
       authRequired: Boolean(config.accessToken),
+      roomPreset: Boolean(config.room.server),
     }),
     onStatusChange: (listener) => {
       listeners.add(listener);

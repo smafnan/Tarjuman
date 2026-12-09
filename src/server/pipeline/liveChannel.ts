@@ -485,7 +485,13 @@ export class LiveChannel {
   private onSessionClosed(slot: Slot, error: ProviderError | undefined): void {
     if (slot.status === 'closed') return;
     slot.status = 'closed';
-    if (this.current === slot) {
+    if (this.current === slot && !error) {
+      // The service ends a session that has been sent nothing for a while. Nothing is wrong:
+      // the next speech opens another one, without a rest.
+      this.current = undefined;
+      this.releaseHeld();
+      this.logger.info({ channel: this.channel }, 'live session ended while nobody spoke');
+    } else if (this.current === slot) {
       this.current = undefined;
       this.fail(error?.kind ?? 'unavailable', error?.message ?? 'the session ended', true);
     } else {
@@ -527,7 +533,14 @@ export class LiveChannel {
     if (kind !== 'auth') this.restMs = Math.min(this.restMs * 2, REST_MAX_MS);
     this.restDetail = this.explain(kind, message, wasOpen, restMs);
     this.logger.warn(
-      { channel: this.channel, kind, restMs: Number.isFinite(restMs) ? restMs : null },
+      // The service's own words (a close code and reason), never anything that was said. The
+      // key travels in the address: should an address ever be quoted, it is left out.
+      {
+        channel: this.channel,
+        kind,
+        detail: message.replace(/key=[^&\s]*/gi, 'key=…').slice(0, 200),
+        restMs: Number.isFinite(restMs) ? restMs : null,
+      },
       'live interpreting paused; the sentence pipeline speaks meanwhile',
     );
     this.setState('unavailable', this.restDetail);

@@ -9,6 +9,7 @@ import './styles/layout.css';
 import './styles/live.css';
 import './styles/guide.css';
 import './styles/captions.css';
+import './styles/room.css';
 
 import { RotateCcw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -20,6 +21,7 @@ import { ChannelPanel, DevicesSheet } from './components/ChannelPanel';
 import { Composer } from './components/Composer';
 import { Header } from './components/Header';
 import { SettingsDialog, type SettingsTab } from './components/SettingsDialog';
+import { RoomDialog } from './components/RoomDialog';
 import { SetupGuide } from './components/SetupGuide';
 import { Telemetry } from './components/Telemetry';
 import { Toasts } from './components/Toasts';
@@ -35,7 +37,7 @@ import { usePushToTalk } from './hooks/usePushToTalk';
 // React's StrictMode mounts components twice in development; start the engine only once.
 let started = false;
 
-type OpenDialog = 'settings' | 'guide' | `devices-${ChannelId}` | null;
+type OpenDialog = 'settings' | 'guide' | 'room' | `devices-${ChannelId}` | null;
 
 const CHANNELS: readonly ChannelId[] = ['outgoing', 'incoming'];
 
@@ -67,7 +69,11 @@ export function App() {
 
   return (
     <div className="app" ref={page}>
-      <Header onOpenGuide={openGuide} onOpenSettings={() => openSettings(settingsTab)} />
+      <Header
+        onOpenGuide={openGuide}
+        onOpenRoom={() => setDialog('room')}
+        onOpenSettings={() => openSettings(settingsTab)}
+      />
       <Banners onOpenKeys={() => openSettings('keys')} />
       <main className="workspace">
         {/* Your side, the measurements, their side, over the surface both voices travel on. */}
@@ -112,6 +118,7 @@ export function App() {
         overlay={dialogToasts}
       />
       <SetupGuide open={dialog === 'guide'} onClose={close} overlay={dialogToasts} />
+      <RoomDialog open={dialog === 'room'} onClose={close} overlay={dialogToasts} />
       {CHANNELS.map((channel) => (
         <DevicesSheet
           key={channel}

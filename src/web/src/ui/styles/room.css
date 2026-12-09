@@ -1,0 +1,69 @@
+/*
+ * The room of a meeting (RoomDialog): who is in it, in the plain rows of the instrument. One
+ * line per person; the mark says whether they are in the call.
+ */
+
+.members {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--hair);
+  list-style: none;
+}
+
+.member {
+  display: grid;
+  align-items: baseline;
+  gap: 4px 14px;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--hair);
+}
+
+.member .dot {
+  align-self: center;
+}
+
+/* Someone who has the room open and is not in a call: there, and not heard. */
+.dot--idle {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--text-faint);
+}
+
+.member__name {
+  overflow: hidden;
+  font-weight: 560;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.member__you {
+  color: var(--text-faint);
+  font-weight: 400;
+}
+
+.member__speaks,
+.member__state {
+  color: var(--text-muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .member {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .member__speaks,
+  .member__state {
+    grid-column: 2;
+  }
+}
+
+/* A colleague's name where "THEM" stands otherwise: kept to the width of that column. */
+.speaker__name {
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

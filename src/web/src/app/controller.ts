@@ -7,7 +7,7 @@ import {
   type SpeechCheckReport,
   type SpeechCheckRequest,
 } from '../../../shared/api';
-import type { AudioAppList } from '../../../shared/desktop';
+import { speakerAdvice, type AudioAppList } from '../../../shared/desktop';
 import { LANGUAGES, type LangCode } from '../../../shared/languages';
 import {
   floatToPcm16,
@@ -19,12 +19,13 @@ import {
   type ServerMessage,
   type SpeechChunkHeader,
 } from '../../../shared/protocol';
-import type { ChannelId } from '../../../shared/settings';
+import type { RoomSaying } from '../../../shared/room';
+import { engineOf, followsOriginal, type ChannelId } from '../../../shared/settings';
 import { openAppAudio } from '../audio/appSource';
 import { cancelBrowserSpeech, primeBrowserVoices, speakWithBrowser } from '../audio/browserTts';
 import { CaptureChannel } from '../audio/capture';
 import { decodeToMono } from '../audio/decode';
-import { findDevice, isVirtualDevice, listDevices } from '../audio/devices';
+import { findDevice, isVirtualDevice, listDevices, playsOnName } from '../audio/devices';
 import { LiveFeeder } from '../audio/liveFeeder';
 import { OutputBus } from '../audio/output';
 import { segmenterOptions, type Segment } from '../audio/segmenter';
@@ -86,6 +87,13 @@ const CHANNELS = ['outgoing', 'incoming'] as const;
  */
 const ECHO_TAIL_MS = 600;
 
+/**
+ * How long the call's sound stays unheard after a colleague in the room has stopped being
+ * heard in it. Their app says when they stop; the call delivers their voice later than that,
+ * by the delay of the call itself.
+ */
+const ROOM_TAIL_MS = 1_200;
+
 const NOT_INTERPRETING = 'Not connected to the server, so speech is not being interpreted right now.';
 
 /**
@@ -122,6 +130,8 @@ interface Gate {
   closed: boolean;
   /** Our own translated speech was audible at some point while the gate was closed. */
   echo: boolean;
+  /** How long the input stays ignored after reopening, where that is more than the echo's tail. */
+  tailMs: number;
 }
 
 function errorMessage(error: unknown): string {
@@ -142,9 +152,13 @@ class Controller implements AppController {
     incoming: Promise.resolve(),
   };
   private readonly gates: Record<ChannelId, Gate> = {
-    outgoing: { closed: false, echo: false },
-    incoming: { closed: false, echo: false },
+    outgoing: { closed: false, echo: false, tailMs: 0 },
+    incoming: { closed: false, echo: false, tailMs: 0 },
   };
+  /** The person asked to be in a room: it is joined again when the connection comes back. */
+  private wantsRoom = false;
+  /** What the room was last told about this person, so that it is told once. */
+  private roomPresence = { active: false, audible: false };
   /** Utterances sent to the server that have not finished yet. */
   private readonly open = new Map<string, ChannelId>();
   /** Speech chunks received per utterance (decides whether the browser-voice fallback applies). */
@@ -187,6 +201,8 @@ class Controller implements AppController {
   private warnedMicrophone: string | null = null;
   /** The volume the calling program was last told to keep, so that it is told once. */
   private programLevel: number | null = null;
+  /** The notice that a calling app plays only where the translation plays, while it is true. */
+  private outputNotice: string | null = null;
   /** The browser's own voice (the fallback) is talking on the default speakers. */
   private browserSpeaking = false;
   private pttHeld = false;
@@ -245,6 +261,8 @@ class Controller implements AppController {
           onAheadWithdrawn: () => this.withdrawAhead(channel),
           onSpeaking: (speaking) => {
             patchChannel(channel, { speaking });
+            // My own voice in the call: the colleagues' apps must know while it is heard.
+            if (channel === 'outgoing') this.tellRoom();
             if (!speaking) {
               this.quietSince[channel] = Date.now();
               return;
@@ -348,6 +366,17 @@ class Controller implements AppController {
     // it belongs to is sent whole when it ends.
     this.ahead.outgoing = this.ahead.incoming = null;
     if (connection !== 'connected') {
+      // The room is held by the server's side of this connection, and went with it.
+      this.roomPresence = { active: false, audible: false };
+      useAppStore.setState({
+        room: {
+          state: this.wantsRoom ? 'connecting' : 'off',
+          code: null,
+          you: null,
+          members: [],
+          detail: null,
+        },
+      });
       this.failOpenUtterances();
       // The live sessions went with the connection; `session.ready` asks for them again.
       for (const channel of CHANNELS) {
@@ -366,6 +395,8 @@ class Controller implements AppController {
       case 'session.ready':
         useAppStore.setState({ server: message.info, providers: message.info.providers });
         for (const channel of CHANNELS) this.syncLive(channel);
+        // The room went with the connection; the person still wants to be in it.
+        if (this.wantsRoom) this.joinRoom();
         return;
 
       case 'live.state':
@@ -384,8 +415,30 @@ class Controller implements AppController {
         useAppStore.setState({ providers: message.providers });
         return;
 
+      case 'room.state':
+        useAppStore.setState({
+          room: {
+            state: message.state,
+            code: message.code,
+            you: message.you,
+            members: message.members,
+            detail: message.detail ?? null,
+          },
+        });
+        // A room that was just joined (again) does not know yet whether I am in the call.
+        if (message.state !== 'joined') this.roomPresence = { active: false, audible: false };
+        this.tellRoom();
+        this.updateGates();
+        return;
+
+      case 'room.said':
+        this.hearFromRoom(message.name, message.saying);
+        return;
+
       case 'utterance.transcript':
         patchEntry(message.id, (entry) => ({
+          // The language it turned out to be in, which for a colleague's sentence is theirs.
+          sourceLang: message.lang,
           sourceText: message.text,
           status: entry.status === 'transcribing' ? 'translating' : entry.status,
           providers: { ...entry.providers, stt: message.provider },
@@ -425,6 +478,9 @@ class Controller implements AppController {
           // Skipped by the user: what was already understood stays on screen, the rest goes.
           if (entry?.sourceText) patchEntry(message.id, { status: 'done' });
           else removeEntry(message.id);
+        } else if (message.reason === 'duplicate') {
+          // The call's copy of a sentence that is already there, from its speaker's own app.
+          removeEntry(message.id);
         } else if (entry?.sourceText && !entry.typed) {
           // A rejected transcript stays visible, muted; noise that never produced a word disappears.
           patchEntry(message.id, { status: 'dropped', dropReason: message.reason });
@@ -539,7 +595,7 @@ class Controller implements AppController {
    */
   private syncLive(channel: ChannelId): void {
     const server = useAppStore.getState().server;
-    const wanted = this.settings.session.channels[channel].engine === 'live';
+    const wanted = engineOf(this.settings.session.channels[channel]) === 'live';
     const source = this.sources[channel];
     const onServer = server?.live.available === true;
     const qualifies = wanted && onServer && source !== null && source.excludesOwnAudio;
@@ -676,6 +732,7 @@ class Controller implements AppController {
       createdAt: Date.now(),
       typed: false,
       status: 'transcribing',
+      speaker: null,
       sourceLang: ch.sourceLang,
       targetLang: ch.targetLang,
       sourceText: null,
@@ -790,6 +847,94 @@ class Controller implements AppController {
   }
 
   // -------------------------------------------------------------------------------------
+  // The room: colleagues' apps in the same meeting
+  // -------------------------------------------------------------------------------------
+
+  joinRoom(): void {
+    const { name, code, server, token } = this.settings.room;
+    this.wantsRoom = true;
+    const sent = this.connection.sendJson({
+      type: 'room.join',
+      code,
+      name,
+      ...(server.trim() ? { server, token } : {}),
+    });
+    // Without a connection it is joined when the connection is there (see `session.ready`).
+    if (!sent) pushNotice('info', 'The room is joined as soon as the connection is back.');
+  }
+
+  leaveRoom(): void {
+    this.wantsRoom = false;
+    this.connection.sendJson({ type: 'room.leave' });
+  }
+
+  /** Whether the call hears me at this moment: my own voice, or my app speaking for me. */
+  private audibleInCall(): boolean {
+    const s = this.settings;
+    const { outgoing } = useAppStore.getState().channels;
+    const ownVoice = s.outgoing.passthroughGain > 0 && this.sources.outgoing !== null && outgoing.speaking;
+    return this.busPlaying.outgoing || ownVoice;
+  }
+
+  /**
+   * Whether the call's own sound is kept low under a translated voice. Not when nothing is
+   * spoken over it, and not for someone who follows the others in their own language: the
+   * call is then what the person listens to.
+   */
+  private keepsOriginalLow(): boolean {
+    const incoming = this.settings.session.channels.incoming;
+    return incoming.speak && !followsOriginal(incoming);
+  }
+
+  /** The room hears of what changed: whether I am in the call, and whether I am heard in it. */
+  private tellRoom(): void {
+    if (useAppStore.getState().room.state !== 'joined') return;
+    const { channels } = useAppStore.getState();
+    const active = CHANNELS.some((channel) => channels[channel].capture === 'capturing');
+    const audible = active && this.audibleInCall();
+    if (this.roomPresence.active === active && this.roomPresence.audible === audible) return;
+    this.roomPresence = { active, audible };
+    this.connection.sendJson({ type: 'room.presence', active, audible });
+  }
+
+  /**
+   * A colleague said something, and their app passed it on as it understood it. It is
+   * interpreted from that text into my language, which is one translation from the original;
+   * the call's own sound of the same sentence is not listened to meanwhile (see updateGates).
+   */
+  private hearFromRoom(name: string, saying: RoomSaying): void {
+    const id = this.newId();
+    const incoming = this.settings.session.channels.incoming;
+    // The call carries the sentence in my language already: the speaker's own voice, or the
+    // translated voice their app puts into the call.
+    const carried = saying.callLang === incoming.targetLang;
+    // My app says it to me when the call does not. When the call does, it still says a
+    // translation while the call is kept low under my translated voice; a sentence said in my
+    // language by the speaker's own voice is left to that voice.
+    const voice = !carried || (saying.lang !== incoming.targetLang && this.keepsOriginalLow());
+    const sent = this.connection.sendJson({
+      type: 'utterance.text',
+      id,
+      channel: 'incoming',
+      text: saying.text,
+      lang: saying.lang,
+      translations: saying.translations,
+      voice,
+    });
+    if (!sent) return;
+    this.open.set(id, 'incoming');
+    addEntry(
+      this.newEntry(id, 'incoming', {
+        speaker: name,
+        status: 'translating',
+        sourceLang: saying.lang,
+        sourceText: saying.text,
+      }),
+    );
+    this.syncPending('incoming');
+  }
+
+  // -------------------------------------------------------------------------------------
   // Capture
   // -------------------------------------------------------------------------------------
 
@@ -835,31 +980,59 @@ class Controller implements AppController {
       };
     }
     if (s.incoming.sourceKind === 'app') {
-      this.programLevel = s.incoming.originalGain;
+      // Turned down to make room for the translated voice. Without one (their own voice,
+      // captions only) the program is what the person listens to, and keeps its volume.
+      const turnDown = this.keepsOriginalLow();
+      this.programLevel = turnDown ? s.incoming.originalGain : null;
       return {
         kind: 'app',
         opening: openAppAudio({
           target: s.incoming.appTarget,
-          level: s.incoming.originalGain,
-          onMuted: (muted, label) => this.onProgramMuted(muted, label),
+          level: turnDown ? s.incoming.originalGain : null,
+          onMuted: (muted, label, output) => this.onProgramMuted(muted, label, output),
+          onOutput: (output, own, label) => this.onProgramOutput(output, own, label),
+          ownOutput: playsOnName(useAppStore.getState().devices, s.incoming.sinkId),
         }),
       };
     }
     return { kind: 'device', opening: openInputDevice(s.incoming.deviceId) };
   }
 
-  /** A muted program plays nothing that could be listened to. Nothing fails, so it has to be said. */
-  private onProgramMuted(muted: boolean, label: string): void {
+  /**
+   * A muted program plays nothing that could be listened to, and Teams plays its call as
+   * silence on a muted output. Nothing fails, so it has to be said.
+   */
+  private onProgramMuted(muted: boolean, label: string, output?: string): void {
     // Also while the capture is still starting: a program that is muted from the beginning
     // says so before anything else.
     const { capture } = useAppStore.getState().channels.incoming;
     if (capture === 'idle' || capture === 'error') return;
-    const warning = muted
-      ? `${label} is muted in the Windows volume mixer, so Tarjuman cannot hear it. Unmute it there ` +
-        '(right-click the loudspeaker in the taskbar, then "Open volume mixer").'
-      : null;
+    const warning = !muted
+      ? null
+      : output !== undefined
+        ? `${output} is muted or turned all the way down in Windows, and Teams then plays the call there ` +
+          `as silence. Unmute it and turn it up: Settings → System → Sound → ${output}.`
+        : `${label} is muted in the Windows volume mixer, so Tarjuman cannot hear it. Unmute it there ` +
+          '(right-click the loudspeaker in the taskbar, then "Open volume mixer").';
     patchChannel('incoming', { captureWarning: warning });
     if (warning) pushNotice('warning', warning);
+  }
+
+  /**
+   * Where a calling app heard on its output plays the call. Played only where the translated
+   * voice plays, it is not listened to, and nothing fails: so it has to be said.
+   */
+  private onProgramOutput(output: string, own: boolean, label: string): void {
+    const { capture } = useAppStore.getState().channels.incoming;
+    if (capture === 'idle' || capture === 'error') return;
+    const warning = own
+      ? `${label} plays the call on ${output}, where you hear the translation, so Tarjuman cannot listen there. ` +
+        speakerAdvice(label)
+      : null;
+    patchChannel('incoming', { captureWarning: warning });
+    // Once it plays where it is heard, the notice would only mislead.
+    if (this.outputNotice !== null) dismissNotice(this.outputNotice);
+    this.outputNotice = warning ? pushNotice('warning', warning) : null;
   }
 
   async startChannel(channel: ChannelId): Promise<void> {
@@ -918,6 +1091,7 @@ class Controller implements AppController {
 
     patchChannel(channel, { capture: 'capturing', captureError: null, sourceLabel: source.label });
     this.tellDesktop();
+    this.tellRoom();
     if (channel === 'outgoing') this.checkMicrophone(source);
     this.applyPassthrough();
     this.updateGates();
@@ -937,7 +1111,10 @@ class Controller implements AppController {
   private captureSignature(channel: ChannelId): string {
     const s = this.settings;
     if (channel === 'outgoing') return `mic:${s.outgoing.micDeviceId}:${s.headphones ? 'raw' : 'aec'}`;
-    if (s.incoming.sourceKind === 'app') return `app:${s.incoming.appTarget}`;
+    if (s.incoming.sourceKind === 'app') {
+      // Whether the program is turned down is decided when the capture starts.
+      return `app:${s.incoming.appTarget}:${this.keepsOriginalLow() ? 'voice' : 'captions'}`;
+    }
     return s.incoming.sourceKind === 'device' ? `device:${s.incoming.deviceId}` : 'display';
   }
 
@@ -951,6 +1128,7 @@ class Controller implements AppController {
       captureWarning: null,
     });
     this.tellDesktop();
+    this.tellRoom();
     pushNotice('error', message);
   }
 
@@ -1029,11 +1207,12 @@ class Controller implements AppController {
       replay = theirs.suppressesLocalPlayback || fromVirtualCable;
     }
     this.buses.incoming.setPassthrough(replay && theirs ? theirs.stream : null);
-    this.buses.incoming.setPassthroughLevel(s.incoming.originalGain);
+    // Kept low only under a translated voice; without one the original is what is listened to.
+    this.buses.incoming.setPassthroughLevel(this.keepsOriginalLow() ? s.incoming.originalGain : 1);
     this.buses.incoming.setDucking(s.incoming.duckOriginal);
     // A program that is listened to directly keeps playing by itself: it is turned down to
     // the same volume instead of being replayed at it.
-    const turnDown = theirs?.setOriginalLevel;
+    const turnDown = this.keepsOriginalLow() ? theirs?.setOriginalLevel : undefined;
     if (turnDown && this.programLevel !== s.incoming.originalGain) {
       this.programLevel = s.incoming.originalGain;
       turnDown(s.incoming.originalGain);
@@ -1056,11 +1235,21 @@ class Controller implements AppController {
     const micEcho = !s.headphones && audible;
     this.setGate('outgoing', (pushToTalk && !this.pttHeld) || micEcho, micEcho);
 
-    // Capturing the whole system's audio also captures what this page plays.
+    // Capturing the whole system's audio also captures what this page plays, and so does an
+    // output that is listened to whole once the translated voice is moved onto it.
     const source = this.sources.incoming;
-    const selfCapture = source !== null && !source.excludesOwnAudio;
+    const selfCapture =
+      source !== null &&
+      (!source.excludesOwnAudio ||
+        (source.outputName !== undefined &&
+          source.outputName === playsOnName(useAppStore.getState().devices, s.incoming.sinkId)));
     const loop = selfCapture && audible;
-    this.setGate('incoming', loop, loop);
+    // A colleague in the room is heard in the call: their app sends the sentence as text,
+    // and the call's sound of it would be the same sentence a second time.
+    const { you, members, state } = useAppStore.getState().room;
+    const colleague = state === 'joined' && members.some((member) => member.id !== you && member.audible);
+    this.setGate('incoming', loop || colleague, loop, colleague ? ROOM_TAIL_MS : 0);
+    this.tellRoom();
   }
 
   /**
@@ -1068,15 +1257,19 @@ class Controller implements AppController {
    * a moment longer, so the tail of the translated speech still ringing in the room is not
    * picked up.
    */
-  private setGate(channel: ChannelId, closed: boolean, becauseOfEcho: boolean): void {
+  private setGate(channel: ChannelId, closed: boolean, becauseOfEcho: boolean, tailMs = 0): void {
     const gate = this.gates[channel];
     if (closed) {
       gate.echo = gate.echo || becauseOfEcho;
+      gate.tailMs = Math.max(gate.tailMs, tailMs);
     } else if (!gate.closed) {
       return;
     }
-    const delay = !closed && gate.echo ? ECHO_TAIL_MS : 0;
-    if (!closed) gate.echo = false;
+    const delay = closed ? 0 : Math.max(gate.echo ? ECHO_TAIL_MS : 0, gate.tailMs);
+    if (!closed) {
+      gate.echo = false;
+      gate.tailMs = 0;
+    }
     gate.closed = closed;
     this.captures[channel].setGate(closed, delay);
     patchChannel(channel, { gated: closed });

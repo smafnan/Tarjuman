@@ -73,12 +73,35 @@ _Listen to_ is **A program**, and _Program that plays the call_ is:
 
 - **Automatic**, the default: the first known calling app that is running (Teams, Zoom,
   Webex, Slack, Discord, WhatsApp, Skype, Telegram or Signal, in about that order; one that
-  is playing sound before one that is silent).
+  is playing sound before one that is silent). The Teams desktop app is heard on the output
+  it plays the call on (see below).
 - A program from the list, by name. For a call in a browser, choose the browser: it is in
   the list while it plays sound. Tarjuman then hears everything that browser plays, so keep
   other tabs quiet.
+- **What plays on** an output: everything that plays on that one output (see below).
 - **Everything this computer plays**, as the last resort: every sound except Tarjuman's own
   voice, so other sounds are interpreted too.
+
+**The Teams desktop app is heard on an output of its own.** Windows does not hand over the
+sound of a Teams call by program: in Teams calls, listening to Teams, and even to everything
+this computer plays, heard nothing of the call, while the output it played on carried it. So
+Teams plays the call on an output nobody hears, and Tarjuman listens to that output:
+
+1. In Teams (Settings → Devices), set _Speaker_ to an output nobody hears, such as the sound
+   output of a monitor without speakers. Set _Secondary ringer_ to your headset, so that you
+   still hear calls ring. This is the one step on every computer.
+2. In Tarjuman nothing has to be chosen: **Automatic** finds the output Teams plays the call
+   on as soon as the call starts, also when **Capture their audio** was pressed before. It
+   never listens on the output the translated voice plays on (your headset); if Teams plays
+   the call there, Tarjuman says so. **What plays on** that output does the same for an
+   output you name yourself.
+
+Do not mute that output or turn it all the way down: Teams then plays the call there as
+silence, and Tarjuman hears nothing (measured in a Teams call; Tarjuman warns when it
+happens). Tarjuman plays the call to you quietly under the translation (_Advanced → Original
+voice volume_). An output that has loudspeakers, such as a laptop's own, plays the call
+aloud, and your microphone may pick it up; it also often has sound enhancements that change
+the sound before Tarjuman hears it.
 
 **The calling program is turned down while Tarjuman listens.** Windows hands over a program's
 sound after the program's own volume, so a muted program would be silent for Tarjuman too.
@@ -174,6 +197,47 @@ Check the whole setup from the command line at any time:
 npm run doctor
 ```
 
+## A whole office in one meeting
+
+From version 2.2.0 several people of one office can use Tarjuman in the same meeting, each
+with their own languages: one speaks English and lets the call hear German, another speaks
+Urdu and reads English. How to set it up is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+A call carries one sound per speaker. Someone who speaks Urdu and lets the call hear German
+is German for everybody. People without Tarjuman get exactly that, one language per speaker.
+People with Tarjuman could each get their own language, but from the call's sound alone that
+would be a translation of a translation. So the apps of a meeting join a **room**, through
+the **Room** button in the top bar: your name, a room name that everyone types the same
+(capitals and spaces do not matter), Join and Leave. In a room the apps pass each other the
+original sentence as text, with the speaker's name, its language and the translations the
+speaker's app made anyway. Every other app turns it into its owner's language, which is one
+translation from the original. Colleagues appear by name in the conversation and in the
+floating captions.
+
+While a colleague from the room is heard in the call, the other apps do not listen to the
+call's sound, and a comparison of text drops what slips through. A sentence in your own
+language is not translated; your app speaks it only when the call does not carry the
+speaker's own voice. If you follow the call in its own language, your app also leaves a
+colleague's sentence to the call when the call already hears it in that language. Sentences
+are passed only between members who are in a call
+(microphone on or capturing).
+
+The apps meet through a **hub**, a small program that the office runs once (`npm run hub`).
+It needs no keys, hears no audio, keeps nothing and logs no meeting text. It needs a token
+(`HUB_TOKEN`); every app gets the hub's address and the same token as `ROOM_SERVER` and
+`ROOM_TOKEN` in its `.env`, or types them into the Room dialog. Off the office network the
+hub belongs behind a reverse proxy with TLS, because the sentences of a meeting pass through it.
+
+What is not built:
+
+- Recognising the language of each sentence by itself. **They speak** is still one language:
+  recognition is pinned to a language on purpose, because automatic detection turned Urdu
+  into Hindi too often.
+- People without the app only ever get the one language each speaker sends.
+- The way the apps avoid hearing a colleague twice depends on timing. It has been tested with
+  two app instances on one computer and typed text, not in a real meeting of several people.
+- The hub has no user accounts: everyone with the token can join any room whose name they know.
+
 ## How it works
 
 ```mermaid
@@ -245,6 +309,19 @@ English, English to Urdu, German to English and English to German. Choose them w
 menus in the top bar, **I speak** (the language you speak and the language it is translated
 into) and **They speak**; the swap button exchanges the two sides. English captions are shown
 alongside whatever the pair is.
+
+While the two sides mirror each other (a call between two languages) the two menus keep
+them in step. Settings → Languages has four separate choices: **I speak**, **The call hears
+me in** (a language as a translated voice, or **My own voice**, which is not translated),
+**They speak** (the language of the people in the call who do not use Tarjuman; one language)
+and **I hear them in**, with the switch **Speak their words to me in that language** (off:
+you hear their own voice and read the captions). **I hear them in** can also be the language
+they speak: you then hear them as they are, nothing of the call's sound is translated or
+turned down, and only what colleagues in your room say in other languages is turned into
+that language. Once you have made your own choices, each
+menu in the top bar changes its own side only, and the swap button is hidden. "My own
+voice" passes your microphone through the virtual cable untouched, so nothing changes in
+the calling app. See [A whole office in one meeting](#a-whole-office-in-one-meeting).
 
 ## What it uses
 
@@ -372,6 +449,7 @@ result files.
   companies to pay what they consider fair. BlackHole on macOS is free.
 - **The desktop app turns the calling program down** in the Windows volume mixer while it
   plays, and gives its volume back when it falls silent and when you stop (see [Windows: the desktop app](#windows-the-desktop-app)).
+  With "Speak their words to me" switched off it does not turn the program down.
 - **Free tiers are small.** Expect roughly one to three hours of conversation a day before
   limits bite, depending on the providers. The three service dots at the top (speech
   recognition, translation, voice) turn amber when a step is cooling down; click them to
@@ -385,7 +463,7 @@ Verified by automated tests (`npm run check`, `npm run test:e2e`):
 
 - Speech detection and sentence segmentation in a real Chromium, fed with recorded German speech.
 - The complete path browser → server → browser with the offline mock providers: protocol
-  (version 3), ordering, audio decoding and playback; the layout in narrow windows, and
+  (version 4), ordering, audio decoding and playback; the layout in narrow windows, and
   push-to-talk.
 - The live engine's rules (opening, replacing a session, stall, wrong language, rest) with a
   simulated clock and a fake model, and the browser side that feeds it.
@@ -396,6 +474,10 @@ Verified by automated tests (`npm run check`, `npm run test:e2e`):
   (unit tests). `npm run test:desktop` starts the built app with the offline fakes: it checks
   the window, the captions window, and listening to one program with real sound played by the
   test.
+- The hub and the room link (unit tests), and the page's room
+  logic: when the call's sound is not listened to, what is shown, which languages a person
+  can choose. A desktop test starts two app instances and has them exchange sentences through
+  a hub.
 - Playback, device changes and reconnects in the browser, against stand-ins for the audio
   and network interfaces whose behaviour was measured in Chromium first.
 - The Edge voice protocol against a local stand-in service, with authentication tokens
@@ -414,12 +496,17 @@ Verified against the real services (November 2026), with the developer's free ke
 
 Not verified:
 
+- A real meeting of several people in a room, with Teams. The way the apps avoid hearing a
+  colleague twice has only been tried with two app instances on one computer and typed text.
 - A real call in each calling app with a virtual cable on your operating system. The
   measurements above are read-aloud recordings, not a conversation.
-- Listening to the Teams desktop app in a real Teams call. The route has been tested with the
-  sound of other programs (a media player and a Chromium browser, which plays sound the way
-  the Teams app does), and a recording played that way was written down word for word by the
-  real recognizer; it has not yet been tested with Teams itself.
+- Listening to the Teams desktop app through its own output in a real Teams call. Measured
+  in Teams calls: the output Teams played on carried the call, while listening to Teams, to
+  its process that owns the call's mixer entry, or to everything except one program heard
+  nothing of it. A Teams call heard on a named output ("What plays on") was translated once
+  the output was no longer muted. Automatic, which finds the output by itself, has been
+  tried only with a recording played into an output in Teams' place (it found the output,
+  and the live engine translated what it heard), not yet in a Teams call.
 - Updating an installed 2.0.x in place, and uninstalling 2.1.0. Installing 2.1.0 has been
   done once, on the developer's computer after 2.0.3 was uninstalled, and the installed app
   started. The step that carries `app\.env` over to `%APPDATA%\Tarjuman` was checked with a
@@ -443,6 +530,7 @@ npm run build && npm run start:mock   # offline fakes instead of real providers
 npm run desktop      # build, then the desktop app from the project (Windows)
 npm run desktop:mock # the same with offline fakes instead of real providers
 npm run test:desktop # tests of the desktop app: builds, then starts it
+npm run hub          # the room hub of an office, after npm run build (needs HUB_TOKEN)
 ```
 
 `start:mock` works in every shell. You can also put `TARJUMAN_MOCK=1` in `.env`.

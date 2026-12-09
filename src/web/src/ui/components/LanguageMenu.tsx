@@ -14,7 +14,7 @@ import { controller } from '../controller';
 import { useDismissable } from '../hooks/useDismissable';
 import { cx } from '../lib/cx';
 import { shiftIntoViewport } from '../lib/geometry';
-import { choosePair, menuTarget, pairOf, pairPatch, type PairSide } from '../lib/languages';
+import { isMirrored, menuTarget, pairOf, spokenPatch, type PairSide } from '../lib/languages';
 import { LangText } from './LangText';
 
 const WHO: Record<PairSide, { label: string; channel: 'outgoing' | 'incoming' }> = {
@@ -23,17 +23,19 @@ const WHO: Record<PairSide, { label: string; channel: 'outgoing' | 'incoming' }>
 };
 
 /**
- * One of the two languages of the call as a menu button: the name of the side in small
- * capitals over the language it has. The menu lists all three languages; choosing the one
- * the other side has swaps the two, so every direction is two clicks away. It follows the
- * menu-button pattern: arrows move, Home and End jump, Escape closes and the focus goes
- * back to the button.
+ * One of the two spoken languages of the call as a menu button: the name of the side in
+ * small capitals over the language it has. The menu lists all three languages. In a call
+ * between two languages, choosing the one the other side has swaps the two, so every direction
+ * is two clicks away; once someone has made their own choices (see lib/languages), a menu
+ * changes its own side only. It follows the menu-button pattern: arrows move, Home and End
+ * jump, Escape closes and the focus goes back to the button.
  */
 export function LanguageMenu({ side }: { side: PairSide }) {
   const session = useAppStore((state) => state.settings.session);
   const pair = pairOf(session);
   const current = pair[side];
   const other = pair[side === 'mine' ? 'theirs' : 'mine'];
+  const mirrored = isMirrored(session);
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -67,7 +69,7 @@ export function LanguageMenu({ side }: { side: PairSide }) {
   }, [open]);
 
   const choose = (lang: LangCode) => {
-    const patch = pairPatch(session, choosePair(pair, side, lang));
+    const patch = spokenPatch(session, side, lang);
     if (patch) controller().updateSettings(patch);
     setOpen(false);
     button.current?.focus();
@@ -145,7 +147,7 @@ export function LanguageMenu({ side }: { side: PairSide }) {
               <LangText lang={lang} className="langmenu__native">
                 {LANGUAGES[lang].nativeName}
               </LangText>
-              {lang === other ? <span className="langmenu__hint label">Swaps sides</span> : null}
+              {mirrored && lang === other ? <span className="langmenu__hint label">Swaps sides</span> : null}
             </button>
           ))}
         </div>

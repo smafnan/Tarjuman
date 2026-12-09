@@ -168,3 +168,19 @@ describe('project root', () => {
     expect(loadConfig({ DATA_DIR: 'state' }, '/base').dataDir).toBe(path.resolve('/base', 'state'));
   });
 });
+
+describe('room settings', () => {
+  it('reads ROOM_SERVER and ROOM_TOKEN trimmed, and treats empty as not set', () => {
+    expect(
+      loadConfig({ ROOM_SERVER: '  hub.example.com ', ROOM_TOKEN: ' secret-token ' }, '/app').room,
+    ).toEqual({
+      server: 'hub.example.com',
+      token: 'secret-token',
+    });
+    expect(loadConfig({ ROOM_SERVER: '   ', ROOM_TOKEN: '' }, '/app').room).toEqual({
+      server: undefined,
+      token: undefined,
+    });
+    expect(loadConfig({}, '/app').room).toEqual({ server: undefined, token: undefined });
+  });
+});

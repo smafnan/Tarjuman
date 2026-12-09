@@ -15,6 +15,7 @@ import {
 import {
   CHANNEL_IDS,
   DEFAULT_SESSION_SETTINGS,
+  engineOf,
   translationTargets,
   type ChannelId,
   type ChannelSettings,
@@ -35,6 +36,7 @@ import type {
   TranslationJob,
   TtsProvider,
 } from '../providers/types';
+import { RoomLink, type RoomConnector, type RoomJoin } from '../room/link';
 import { judgeTranscript } from './hallucination';
 import { LiveChannel, type LiveTimers } from './liveChannel';
 import { ConversationMemory } from './memory';
@@ -128,8 +130,16 @@ export interface RecognizerRoles {
   takesSecondOpinion(provider: SttProvider): boolean;
 }
 
+/** How a session reaches a room hub: the connections, and the installation's own hub. */
+export interface RoomAccess {
+  connect: RoomConnector;
+  defaults: { server: string | undefined; token: string | undefined };
+}
+
 export interface SessionOptions {
   chains: PipelineChains;
+  /** Absent where there are no rooms (tests of the pipeline alone). */
+  room?: RoomAccess;
   transport: SessionTransport;
   logger: SessionLogger;
   /** Include transcripts and translations in debug logs. Off unless explicitly enabled. */
@@ -228,6 +238,17 @@ interface Utterance {
   /** Set once the translation has been sent: from then on only speech is outstanding. */
   translatedAt: number | undefined;
   timings: Omit<UtteranceTimings, 'totalMs'>;
+  /** Translations that came with a text (a room member's app made them), by language. */
+  given?: Partial<Record<LangCode, string>>;
+  /** Whether it is spoken, where that is not the usual (see `utterance.text` in the protocol). */
+  voice?: boolean;
+}
+
+/** What comes with a text that someone else said (see `utterance.text` in the protocol). */
+export interface TextOrigin {
+  lang?: LangCode;
+  translations?: Partial<Record<LangCode, string>>;
+  voice?: boolean;
 }
 
 class StageFailure extends Error {
@@ -286,10 +307,27 @@ export class InterpreterSession {
   private readonly liveAsked: Record<ChannelId, boolean> = { outgoing: false, incoming: false };
   /** Utterances sent ahead that are neither confirmed nor withdrawn yet, by id. */
   private readonly early = new Map<string, EarlyWork>();
+  /** This person's place in a room of colleagues' apps; absent where there are no rooms. */
+  private readonly room: RoomLink | undefined;
 
   constructor(options: SessionOptions) {
     this.chains = options.chains;
     this.transport = options.transport;
+    this.room = options.room
+      ? new RoomLink(
+          {
+            ...options.room,
+            now: options.now,
+            onStatus: (status) => {
+              if (!this.closed) this.transport.send({ type: 'room.state', ...status });
+            },
+            onSaid: (from, name, saying) => {
+              if (!this.closed) this.transport.send({ type: 'room.said', from, name, saying });
+            },
+          },
+          this.settings.channels.outgoing.sourceLang,
+        )
+      : undefined;
     this.logger = options.logger;
     this.logTranscripts = options.logTranscripts ?? false;
     this.now = options.now ?? Date.now;
@@ -324,12 +362,13 @@ export class InterpreterSession {
 
   updateSettings(settings: SessionSettings): void {
     this.settings = settings;
+    this.room?.setSpeaks(settings.channels.outgoing.sourceLang);
     if (this.closed || !this.live) return;
     for (const channel of CHANNEL_IDS) {
       const live = this.live[channel];
-      const { sourceLang, targetLang, engine } = settings.channels[channel];
+      const { sourceLang, targetLang } = settings.channels[channel];
       live.configure({ sourceLang, targetLang });
-      if (engine !== 'live') live.close();
+      if (engineOf(settings.channels[channel]) !== 'live') live.close();
       else if (this.liveAsked[channel] && !live.active) live.open();
     }
   }
@@ -338,11 +377,40 @@ export class InterpreterSession {
   // The live engine
   // -------------------------------------------------------------------------------------
 
+  // -------------------------------------------------------------------------------------
+  // The room
+  // -------------------------------------------------------------------------------------
+
+  /** Always answered with a `room.state`. */
+  joinRoom(request: RoomJoin): void {
+    if (this.closed) return;
+    if (!this.room) {
+      this.transport.send({
+        type: 'room.state',
+        state: 'failed',
+        code: null,
+        you: null,
+        members: [],
+        detail: 'This Tarjuman has no rooms.',
+      });
+      return;
+    }
+    this.room.join(request);
+  }
+
+  leaveRoom(): void {
+    if (!this.closed) this.room?.leave();
+  }
+
+  roomPresence(active: boolean, audible: boolean): void {
+    if (!this.closed) this.room?.setPresence(active, audible);
+  }
+
   /** Capture of `channel` started and the browser wants it interpreted live. Always answered. */
   openLive(channel: ChannelId): void {
     if (this.closed) return;
     this.liveAsked[channel] = true;
-    if (this.settings.channels[channel].engine !== 'live') return this.sendLiveState(channel, 'off');
+    if (engineOf(this.settings.channels[channel]) !== 'live') return this.sendLiveState(channel, 'off');
     const live = this.live?.[channel];
     if (!live) return this.sendLiveState(channel, 'unavailable', this.chains.liveNote ?? NO_LIVE_MODEL);
     live.open();
@@ -380,7 +448,7 @@ export class InterpreterSession {
   private async spokenByLive(utterance: Utterance): Promise<boolean> {
     const live = this.live?.[utterance.channel];
     // Typed text has no audio: the live model never heard it.
-    if (!live || utterance.settings.engine !== 'live' || utterance.audioMs === undefined) return false;
+    if (!live || engineOf(utterance.settings) !== 'live' || utterance.audioMs === undefined) return false;
     const startedAt = utterance.receivedAt - utterance.audioMs;
     const covered = await live.covered(
       startedAt,
@@ -448,6 +516,7 @@ export class InterpreterSession {
     this.inFlight.clear();
     for (const id of [...this.early.keys()]) this.dropEarly(id);
     if (this.live) for (const channel of CHANNEL_IDS) this.live[channel].dispose();
+    this.room?.close();
   }
 
   // -------------------------------------------------------------------------------------
@@ -667,9 +736,12 @@ export class InterpreterSession {
             sampleRate: header.sampleRate,
             language,
             hints,
-            translate: this.chains.recognizerMayTranslate
-              ? { ...utterance.job, history: this.memory.recent() }
-              : undefined,
+            // Nothing to translate into for someone who follows the others in their own
+            // language and wants no further captions.
+            translate:
+              this.chains.recognizerMayTranslate && utterance.job.targetLangs.length > 0
+                ? { ...utterance.job, history: this.memory.recent() }
+                : undefined,
             ...(secondOpinion && roles?.takesSecondOpinion(provider) ? { secondOpinion } : {}),
             signal,
           }),
@@ -705,6 +777,13 @@ export class InterpreterSession {
       }
       // The filter may have removed a recognizer artefact from an otherwise real sentence.
       const text = verdict.text ?? heard;
+      // A colleague in the room: their app has sent this sentence as text already, and it was
+      // interpreted from that. This is the same sentence again, as the call's sound.
+      if (channel === 'incoming' && this.room?.repeats(text)) {
+        this.finish(utterance);
+        this.emitDropped(id, channel, 'duplicate');
+        return;
+      }
       // What the recognizer translated belongs to what it heard, not to the cleaned text.
       const untouched = text === heard;
       this.transport.send({
@@ -723,7 +802,7 @@ export class InterpreterSession {
     });
   }
 
-  submitText(id: string, channel: ChannelId, rawText: string): void {
+  submitText(id: string, channel: ChannelId, rawText: string, origin: TextOrigin = {}): void {
     if (this.closed) return;
     if (!this.admit(id, channel, 'mt')) return;
 
@@ -742,14 +821,16 @@ export class InterpreterSession {
       return;
     }
 
-    const utterance = this.begin(id, channel, false, undefined);
+    const utterance = this.begin(id, channel, false, undefined, origin.lang);
+    utterance.given = origin.translations;
+    utterance.voice = origin.voice;
     this.transport.send({
       type: 'utterance.transcript',
       id,
       channel,
       lang: utterance.job.sourceLang,
       text,
-      provider: 'keyboard',
+      provider: origin.lang ? 'room' : 'keyboard',
       ms: 0,
     });
     this.onTextLane(utterance, () => this.translate(utterance, text, undefined));
@@ -772,8 +853,25 @@ export class InterpreterSession {
     let provider: string;
     let ms = 0;
 
+    const target = utterance.settings.targetLang;
+    // A text can arrive in the very language it would be translated into: a colleague in the
+    // room speaks the listener's language. Then only the caption languages are left to do.
+    const inTarget = job.sourceLang === target;
+    const first = job.targetLangs[0];
     const precomputed = fromRecognizer?.translations;
-    if (fromRecognizer && precomputed?.[utterance.settings.targetLang]) {
+    if (first === undefined) {
+      translations = {};
+      provider = 'none';
+    } else if (utterance.given?.[first]) {
+      // Made by the speaker's own app from the original: the same words for everyone in the
+      // room, and no second request. Only the languages wanted here are kept.
+      translations = {};
+      for (const lang of job.targetLangs) {
+        const text = utterance.given[lang];
+        if (text) translations[lang] = text;
+      }
+      provider = 'room';
+    } else if (fromRecognizer && precomputed?.[inTarget ? first : target]) {
       // The recognizer was a multimodal model that already translated in the same call. A
       // caption language it left out is not worth a second request and a second of delay.
       translations = precomputed;
@@ -801,14 +899,28 @@ export class InterpreterSession {
       provider = run.provider.id;
     }
 
-    const spoken = translations[utterance.settings.targetLang];
-    if (!spoken)
+    const translated = inTarget ? text : translations[target];
+    if (!translated)
       throw new StageFailure('mt', 'provider_failed', 'translation is missing the target language');
+    // A translation is spoken. What already is in the listener's language is not: they hear
+    // it as it was said. A colleague's app knows better in both cases (see `utterance.text`).
+    const spoken = (utterance.voice ?? !inTarget) ? translated : undefined;
 
     utterance.timings.mtMs = ms;
     utterance.translatedAt = this.now();
     this.memory.add({ speaker, lang: job.sourceLang, text });
     this.transport.send({ type: 'utterance.translation', id, channel, translations, provider, ms });
+    // What I said goes to the colleagues in my room as it was understood here, with the
+    // translations made anyway: their apps turn it into their owners' languages.
+    if (channel === 'outgoing') {
+      this.room?.say({
+        id,
+        lang: job.sourceLang,
+        text,
+        translations,
+        callLang: utterance.settings.speak ? utterance.settings.targetLang : job.sourceLang,
+      });
+    }
     // Switched on deliberately for debugging, so it must be visible at the default log level.
     if (this.logTranscripts) this.logger.info({ id, channel, text, translations }, 'utterance translated');
 
@@ -817,7 +929,7 @@ export class InterpreterSession {
       const waited = this.now() - (utterance.translatedAt ?? this.now());
       let notSpoken: 'late' | 'incomplete' | undefined;
       let spokenBy: 'live' | undefined;
-      if (!utterance.settings.speak) {
+      if (!utterance.settings.speak || spoken === undefined) {
         // Captions only.
       } else if (await this.spokenByLive(utterance)) {
         spokenBy = 'live';
@@ -954,15 +1066,22 @@ export class InterpreterSession {
     return this.now() - report.at <= LAG_REPORT_MAX_AGE_MS ? report.ms : 0;
   }
 
-  private begin(id: string, channel: ChannelId, fragment: boolean, audioMs: number | undefined): Utterance {
+  /** `sourceLang`: the language of a text that is not in the channel's own (see `TextOrigin`). */
+  private begin(
+    id: string,
+    channel: ChannelId,
+    fragment: boolean,
+    audioMs: number | undefined,
+    sourceLang?: LangCode,
+  ): Utterance {
     const settings = this.settings.channels[channel];
     const utterance: Utterance = {
       id,
       channel,
       settings,
       job: {
-        sourceLang: settings.sourceLang,
-        targetLangs: translationTargets(this.settings, channel),
+        sourceLang: sourceLang ?? settings.sourceLang,
+        targetLangs: translationTargets(this.settings, channel, sourceLang),
         formality: this.settings.formality,
         glossary: this.settings.glossary,
         meetingContext: this.settings.meetingContext,

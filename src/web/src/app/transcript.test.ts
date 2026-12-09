@@ -7,6 +7,7 @@ function entry(fields: Partial<TranscriptEntry>): TranscriptEntry {
   return {
     id: 'u1',
     channel: 'outgoing',
+    speaker: null,
     createdAt: new Date(2026, 10, 11, 9, 5, 7).getTime(),
     typed: false,
     status: 'done',

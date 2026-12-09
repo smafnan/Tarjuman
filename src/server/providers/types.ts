@@ -252,7 +252,10 @@ export interface LiveEvents {
   onTargetText(text: string): void;
   /** The service will end this session in about `msLeft`: time to open its successor. */
   onClosing(msLeft: number): void;
-  /** The session is over. `error` is set unless it ended through `LiveSession.close()`. */
+  /**
+   * The session is over. `error` is set unless it ended through `LiveSession.close()`, or the
+   * service ended it because it had been sent nothing for a while (nothing is wrong then).
+   */
   onClose(error: ProviderError | undefined): void;
 }
 

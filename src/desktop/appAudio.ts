@@ -6,6 +6,9 @@ import {
   APP_VOLUME_MIN,
   CALL_PROGRAMS,
   EVERYTHING,
+  HEARD_ONLY_ON_AN_OUTPUT,
+  outputOfTarget,
+  windowsOutputName,
   type AppCaptureEvent,
   type AppCaptureRequest,
   type AppCaptureStarted,
@@ -126,6 +129,20 @@ export class SampleAligner {
   }
 }
 
+/** Listening to everything that plays on one output. */
+export function outputCaptureArgs(deviceName: string): string[] {
+  return ['--device', windowsOutputName(deviceName)];
+}
+
+/**
+ * Listening to an app on whichever output it plays on, never where Tarjuman's own voice
+ * plays: the output the page names, and wherever this app's processes play.
+ */
+export function followCaptureArgs(exe: string, selfPid: number, avoidOutput?: string): string[] {
+  const avoid = avoidOutput ? windowsOutputName(avoidOutput) : '';
+  return ['--follow', exe, '--self', String(selfPid), ...(avoid ? ['--avoid', avoid] : [])];
+}
+
 export function clampAppVolume(volume: number): number {
   return Number.isFinite(volume) ? Math.min(1, Math.max(APP_VOLUME_MIN, volume)) : 1;
 }
@@ -238,9 +255,18 @@ export class AppAudio {
     );
     let label: string;
     const args = ['capture'];
-    if (request.target === EVERYTHING) {
+    const output = outputOfTarget(request.target);
+    if (output !== null) {
+      label = output;
+      args.push(...outputCaptureArgs(output));
+    } else if (request.target === EVERYTHING) {
       label = 'Everything on this computer';
       args.push('--exclude', String(this.options.selfPid));
+    } else if (HEARD_ONLY_ON_AN_OUTPUT.has(request.target.toLowerCase())) {
+      // Found by the helper on the output it plays on, also when the call starts later.
+      const exe = request.target.toLowerCase();
+      label = programName(exe);
+      args.push(...followCaptureArgs(exe, this.options.selfPid, request.avoidOutput));
     } else {
       const { supported, apps } = await this.apps();
       if (!supported) throw new Error(UNSUPPORTED);
@@ -293,6 +319,10 @@ export class AppAudio {
           problem = typeof event.message === 'string' ? event.message : null;
         } else if (event.event === 'ended') {
           reason = typeof event.reason === 'string' ? event.reason : '';
+        } else if (event.event === 'silenced' && typeof event.name === 'string') {
+          sink.event({ id, type: 'muted', muted: event.silenced === true, output: event.name });
+        } else if (event.event === 'output' && typeof event.name === 'string') {
+          sink.event({ id, type: 'output', output: event.name, own: event.own === true });
         } else if (event.event === 'mixer' && (event.muted === true) !== muted) {
           muted = event.muted === true;
           sink.event({ id, type: 'muted', muted });

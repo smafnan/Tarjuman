@@ -29,6 +29,7 @@ afterEach(() => {
 });
 
 const TEAMS: AudioApp = { exe: 'ms-teams.exe', name: 'Microsoft Teams', playing: false };
+const ZOOM: AudioApp = { exe: 'zoom.exe', name: 'Zoom', playing: false };
 const CAPTURE_ID = 7;
 const ORIGIN = 'http://localhost:8787';
 
@@ -67,7 +68,7 @@ function fakeBridge(deliverPort: (id: number, port: unknown) => void): FakeBridg
     stopped: [],
     volumes: [],
     busy: [],
-    list: { supported: true, apps: [TEAMS] },
+    list: { supported: true, apps: [ZOOM] },
     mutedFromTheStart: false,
     async listAudioApps() {
       return bridge.list;
@@ -77,7 +78,9 @@ function fakeBridge(deliverPort: (id: number, port: unknown) => void): FakeBridg
       // The app posts the sound's port to the page before it answers, and its first news too.
       deliverPort(CAPTURE_ID, { sound: true });
       if (bridge.mutedFromTheStart) bridge.emit({ id: CAPTURE_ID, type: 'muted', muted: true });
-      return { id: CAPTURE_ID, label: 'Microsoft Teams', sampleRate: 48_000 };
+      const output = request.target.startsWith('output:') ? request.target.slice(7) : null;
+      const label = output ?? (request.target === TEAMS.exe ? TEAMS.name : 'Zoom');
+      return { id: CAPTURE_ID, label, sampleRate: 48_000 };
     },
     stopAppCapture(id) {
       bridge.stopped.push(id);
@@ -136,7 +139,7 @@ async function openPage(saved?: unknown, options: { desktop?: boolean; cableAdop
   return { app, controller, bridge, incoming: () => state().channels.incoming, state };
 }
 
-const PROGRAM = { incoming: { sourceKind: 'app', appTarget: 'ms-teams.exe' } };
+const PROGRAM = { incoming: { sourceKind: 'app', appTarget: 'zoom.exe' } };
 
 describe('listening to a program', () => {
   it('asks the bridge for the program with the volume it stays at', async () => {
@@ -147,9 +150,9 @@ describe('listening to a program', () => {
     await tick();
     await starting;
 
-    expect(bridge.started).toEqual([{ target: 'ms-teams.exe', volume: 0.25 }]);
+    expect(bridge.started).toEqual([{ target: 'zoom.exe', volume: 0.25 }]);
     expect(incoming().capture).toBe('capturing');
-    expect(incoming().sourceLabel).toBe('Microsoft Teams');
+    expect(incoming().sourceLabel).toBe('Zoom');
   });
 
   it('turns the program down instead of replaying it', async () => {
@@ -170,7 +173,7 @@ describe('listening to a program', () => {
     await tick();
     await starting;
 
-    expect(bridge.started[0]!.target).toBe('ms-teams.exe');
+    expect(bridge.started[0]!.target).toBe('zoom.exe');
     expect(incoming().capture).toBe('capturing');
   });
 
@@ -252,7 +255,7 @@ describe('listening to a program', () => {
     await starting;
 
     bridge.emit({ id: CAPTURE_ID, type: 'muted', muted: true });
-    expect(incoming().captureWarning).toContain('Microsoft Teams is muted in the Windows volume mixer');
+    expect(incoming().captureWarning).toContain('Zoom is muted in the Windows volume mixer');
     expect(state().notices.some((notice) => notice.level === 'warning')).toBe(true);
 
     bridge.emit({ id: CAPTURE_ID, type: 'muted', muted: false });
@@ -277,21 +280,97 @@ describe('listening to a program', () => {
     await tick();
     await starting;
 
-    bridge.emit({ id: CAPTURE_ID, type: 'ended', reason: 'exited', message: 'Microsoft Teams was closed.' });
+    bridge.emit({ id: CAPTURE_ID, type: 'ended', reason: 'exited', message: 'Zoom was closed.' });
     await tick();
 
     expect(incoming().capture).toBe('idle');
     expect(bridge.stopped).toEqual([CAPTURE_ID]);
-    expect(state().notices.some((notice) => notice.message.includes('Microsoft Teams was closed.'))).toBe(
-      true,
+    expect(state().notices.some((notice) => notice.message.includes('Zoom was closed.'))).toBe(true);
+  });
+});
+
+describe('the Teams app', () => {
+  it.each(['ms-teams.exe', ''])(
+    'is listened to on the output it plays the call on (target "%s"), never where the translation plays',
+    async (appTarget) => {
+      const { controller, bridge, incoming } = await openPage({
+        incoming: { sourceKind: 'app', appTarget, sinkId: 'phones-id' },
+      });
+      bridge.list = { supported: true, apps: [TEAMS] };
+      const starting = controller.startChannel('incoming');
+      await tick();
+      await starting;
+
+      expect(bridge.started).toEqual([
+        { target: 'ms-teams.exe', volume: null, avoidOutput: 'Headphones (USB Headset)' },
+      ]);
+      expect(incoming().capture).toBe('capturing');
+      expect(incoming().sourceLabel).toBe('Microsoft Teams');
+      expect(incoming().turnsDownOriginal).toBe(false);
+      expect(incoming().replaysOriginal).toBe(true);
+    },
+  );
+
+  it('says so when the output Teams plays on is muted or turned all the way down', async () => {
+    const { controller, bridge, incoming } = await openPage({
+      incoming: { sourceKind: 'app', appTarget: 'ms-teams.exe', sinkId: 'phones-id' },
+    });
+    bridge.list = { supported: true, apps: [TEAMS] };
+    const starting = controller.startChannel('incoming');
+    await tick();
+    await starting;
+
+    bridge.emit({ id: CAPTURE_ID, type: 'muted', muted: true, output: 'Speakers (Realtek Audio)' });
+    expect(incoming().captureWarning).toContain(
+      'Speakers (Realtek Audio) is muted or turned all the way down in Windows, and Teams then plays the call there as silence',
     );
+    bridge.emit({ id: CAPTURE_ID, type: 'muted', muted: false, output: 'Speakers (Realtek Audio)' });
+    expect(incoming().captureWarning).toBeNull();
+  });
+
+  it('says so while Teams plays the call only where the translation plays', async () => {
+    const { controller, bridge, incoming, state } = await openPage({
+      incoming: { sourceKind: 'app', appTarget: 'ms-teams.exe', sinkId: 'phones-id' },
+    });
+    bridge.list = { supported: true, apps: [TEAMS] };
+    const starting = controller.startChannel('incoming');
+    await tick();
+    await starting;
+
+    bridge.emit({ id: CAPTURE_ID, type: 'output', output: 'Headphones (USB Headset)', own: true });
+    expect(incoming().captureWarning).toContain(
+      'Microsoft Teams plays the call on Headphones (USB Headset), where you hear the translation',
+    );
+    expect(incoming().captureWarning).toContain('set Speaker (Settings → Devices) to an output nobody hears');
+    expect(state().notices.map((notice) => notice.message)).toContain(incoming().captureWarning);
+    bridge.emit({ id: CAPTURE_ID, type: 'output', output: 'Speakers (Realtek Audio)', own: false });
+    expect(incoming().captureWarning).toBeNull();
+    expect(state().notices.filter((notice) => notice.message.includes('plays the call on'))).toEqual([]);
+  });
+
+  it('is heard on the output it plays the call on: nothing is turned down, the original is replayed', async () => {
+    const { controller, bridge, incoming } = await openPage({
+      incoming: { sourceKind: 'app', appTarget: 'output:Speakers (Realtek Audio)' },
+    });
+    bridge.list = { supported: true, apps: [TEAMS] };
+    const starting = controller.startChannel('incoming');
+    await tick();
+    await starting;
+
+    expect(bridge.started).toEqual([{ target: 'output:Speakers (Realtek Audio)', volume: null }]);
+    expect(incoming().capture).toBe('capturing');
+    expect(incoming().sourceLabel).toBe('Speakers (Realtek Audio)');
+    expect(incoming().turnsDownOriginal).toBe(false);
+    expect(incoming().replaysOriginal).toBe(true);
+    controller.updateSettings({ incoming: { originalGain: 0.5 } });
+    expect(bridge.volumes).toEqual([]);
   });
 });
 
 describe('the list of programs', () => {
   it('comes from the bridge in the desktop app', async () => {
     const { controller } = await openPage({});
-    expect(await controller.listAudioApps()).toEqual({ supported: true, apps: [TEAMS] });
+    expect(await controller.listAudioApps()).toEqual({ supported: true, apps: [ZOOM] });
   });
 
   it('is empty and unsupported without the bridge', async () => {

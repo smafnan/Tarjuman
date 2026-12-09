@@ -11,7 +11,6 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import { useShallow } from 'zustand/react/shallow';
 
 import { isLangCode, LANGUAGES, type LangCode } from '../../../../shared/languages';
 import type { DropReason } from '../../../../shared/protocol';
@@ -24,6 +23,7 @@ import { isFinished } from '../lib/announce';
 import { CHANNEL_COPY } from '../lib/channels';
 import { cx } from '../lib/cx';
 import { formatClock, formatSeconds } from '../lib/format';
+import { conversationLanguages } from '../lib/languages';
 import { prefersReducedMotion } from '../lib/motion';
 import { restingPlace, settleOffset, type Rest, type Sentence } from '../lib/reading';
 import { Interlude } from './Interlude';
@@ -48,12 +48,13 @@ const DROP_TEXT: Record<DropReason, string> = {
   hallucination: 'Not speech — ignored',
   too_short: 'Too short — ignored',
   too_long: 'Too long — ignored',
+  duplicate: 'Already shown',
   cancelled: 'Cancelled',
 };
 
 /**
- * Where each language goes when the languages sit side by side: theirs on the left, the
- * extra captions in the middle, mine on the right. The same place for every sentence,
+ * Where each language goes when the languages sit side by side: what they speak on the left,
+ * what I speak on the right, the other languages of the conversation between them. The same place for every sentence,
  * whoever spoke it, so each language can be read down its own column.
  */
 interface Columns {
@@ -63,25 +64,19 @@ interface Columns {
 }
 
 function useColumns(): Columns {
-  const { mine, theirs, captions } = useAppStore(
-    useShallow((state) => ({
-      mine: state.settings.session.channels.outgoing.sourceLang,
-      theirs: state.settings.session.channels.outgoing.targetLang,
-      // A string, so that rewriting the settings (every slider step) keeps the same columns.
-      captions: state.settings.session.captionLangs.join(','),
-    })),
+  // A string, so that rewriting the settings (every slider step) keeps the same columns.
+  // In a room a colleague may speak any language, so every language has its column there.
+  const order = useAppStore((state) =>
+    conversationLanguages(state.settings.session, state.room.state === 'joined').join(','),
   );
   return useMemo(() => {
-    const extra = captions
-      .split(',')
-      .filter((lang): lang is LangCode => isLangCode(lang) && lang !== mine && lang !== theirs);
-    const langs = [theirs, ...extra, mine];
+    const langs = order.split(',').filter(isLangCode);
     const at: Partial<Record<LangCode, number>> = {};
     langs.forEach((lang, index) => {
       at[lang] = index + 2;
     });
     return { langs, at };
-  }, [mine, theirs, captions]);
+  }, [order]);
 }
 
 /** The sentences as they are laid out, in the terms of lib/reading. */
@@ -120,10 +115,11 @@ function tookTitle(entry: TranscriptEntry, textMs: number): string {
 
 const Entry = memo(function Entry({ entry, columns, armed }: EntryProps) {
   const copy = CHANNEL_COPY[entry.channel];
+  // A colleague from the room is shown by name; the call's sound has no names.
   const speaker = (
-    <span className="speaker">
+    <span className="speaker" title={entry.speaker ?? undefined}>
       <span className="nuqta" aria-hidden="true" />
-      {copy.tag}
+      {entry.speaker ? <span className="speaker__name">{entry.speaker}</span> : copy.tag}
     </span>
   );
   const time = (

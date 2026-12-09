@@ -322,6 +322,9 @@ export class GeminiLiveProvider implements LiveProvider {
       socket.on('close', (code, reason) => {
         if (closedByUs) return end(undefined);
         const said = reason.toString('utf8').trim();
+        // "Session closed due to client inactivity." (code 1008) after about two minutes in
+        // which nobody spoke: an end, not a failure, and not the quota that 1008 can also mean.
+        if (phase === 'open' && /inactivity/i.test(said)) return end(undefined);
         const when = phase === 'opening' ? 'refused the session' : 'ended the session';
         end(
           new ProviderError(

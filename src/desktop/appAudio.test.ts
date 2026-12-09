@@ -4,6 +4,8 @@ import { APP_VOLUME_MIN } from '../shared/desktop';
 import {
   clampAppVolume,
   parseApps,
+  followCaptureArgs,
+  outputCaptureArgs,
   parseEvent,
   programName,
   SampleAligner,
@@ -222,5 +224,37 @@ describe('clampAppVolume', () => {
   it('leaves a program alone for a volume that is not a number', () => {
     expect(clampAppVolume(Number.NaN)).toBe(1);
     expect(clampAppVolume(Number.POSITIVE_INFINITY)).toBe(1);
+  });
+});
+
+describe('outputCaptureArgs', () => {
+  it('captures the output by its name, and never mutes it: Teams would play silence there', () => {
+    expect(outputCaptureArgs('Speakers (Realtek Audio)')).toEqual(['--device', 'Speakers (Realtek Audio)']);
+  });
+
+  it('names a USB output the way Windows does, without the USB ids the page shows', () => {
+    expect(outputCaptureArgs('Speakers (Logitech USB Headset H540) (046d:0a37)')).toEqual([
+      '--device',
+      'Speakers (Logitech USB Headset H540)',
+    ]);
+  });
+});
+
+describe('followCaptureArgs', () => {
+  it('follows the app, never onto where Tarjuman plays', () => {
+    expect(
+      followCaptureArgs('ms-teams.exe', 4242, 'Speakers (Logitech USB Headset H540) (046d:0a37)'),
+    ).toEqual([
+      '--follow',
+      'ms-teams.exe',
+      '--self',
+      '4242',
+      '--avoid',
+      'Speakers (Logitech USB Headset H540)',
+    ]);
+  });
+
+  it('avoids only where Tarjuman itself plays when the page does not know its output', () => {
+    expect(followCaptureArgs('ms-teams.exe', 4242)).toEqual(['--follow', 'ms-teams.exe', '--self', '4242']);
   });
 });

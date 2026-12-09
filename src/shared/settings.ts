@@ -42,7 +42,11 @@ export function isEngine(value: unknown): value is Engine {
 export interface ChannelSettings {
   /** Language spoken on this channel. */
   sourceLang: LangCode;
-  /** Language this channel is translated into (text and speech). */
+  /**
+   * Language this channel is translated into (text and speech). On the incoming side it may
+   * be the language spoken there: the person follows the others in their own language, and
+   * nothing of the call's sound is translated (see `followsOriginal`).
+   */
   targetLang: LangCode;
   /** TTS voice id for `targetLang`, or `'auto'` for the server default. */
   voice: string;
@@ -52,6 +56,20 @@ export interface ChannelSettings {
   speechRate: number;
   /** Which engine speaks on this channel. Where live is not possible the sentence pipeline speaks. */
   engine: Engine;
+}
+
+/**
+ * True when a side is heard in the very language it is spoken in, so that there is nothing to
+ * translate in its own sound. Only the incoming side can be set so. What colleagues in a
+ * room say in other languages is still turned into that language.
+ */
+export function followsOriginal(channel: ChannelSettings): boolean {
+  return channel.targetLang === channel.sourceLang;
+}
+
+/** The engine a side runs on. The live engine interprets, so it has no work where nothing is translated. */
+export function engineOf(channel: ChannelSettings): Engine {
+  return followsOriginal(channel) ? 'sentence' : channel.engine;
 }
 
 export interface GlossaryEntry {
@@ -105,12 +123,20 @@ export const DEFAULT_SESSION_SETTINGS: SessionSettings = {
   meetingContext: '',
 };
 
-/** All languages an utterance on `channel` must be translated into, target language first. */
-export function translationTargets(settings: SessionSettings, channel: ChannelId): LangCode[] {
-  const ch = settings.channels[channel];
-  const targets: LangCode[] = [ch.targetLang];
-  for (const lang of settings.captionLangs) {
-    if (lang !== ch.sourceLang && !targets.includes(lang)) targets.push(lang);
+/**
+ * All languages an utterance on `channel` must be translated into, target language first.
+ * `sourceLang` is the language of the utterance where that is not the channel's own (a
+ * sentence passed on as text by a room member comes in its speaker's language); what is
+ * already in a language is not translated into it, so the list can be empty.
+ */
+export function translationTargets(
+  settings: SessionSettings,
+  channel: ChannelId,
+  sourceLang: LangCode = settings.channels[channel].sourceLang,
+): LangCode[] {
+  const targets: LangCode[] = [];
+  for (const lang of [settings.channels[channel].targetLang, ...settings.captionLangs]) {
+    if (lang !== sourceLang && !targets.includes(lang)) targets.push(lang);
   }
   return targets;
 }
@@ -119,11 +145,14 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function sanitizeChannel(input: unknown, fallback: ChannelSettings): ChannelSettings {
+/** `sameAllowed`: the side may be heard in the language it is spoken in (see `followsOriginal`). */
+function sanitizeChannel(input: unknown, fallback: ChannelSettings, sameAllowed = false): ChannelSettings {
   const raw = (input ?? {}) as Partial<Record<keyof ChannelSettings, unknown>>;
   const sourceLang = isLangCode(raw.sourceLang) ? raw.sourceLang : fallback.sourceLang;
+  const chosen = isLangCode(raw.targetLang);
   let targetLang = isLangCode(raw.targetLang) ? raw.targetLang : fallback.targetLang;
-  if (targetLang === sourceLang) {
+  // The same language on both ends only by choice, never by a default that happens to clash.
+  if (targetLang === sourceLang && !(sameAllowed && chosen)) {
     targetLang = LANG_CODES.find((code) => code !== sourceLang) ?? fallback.targetLang;
   }
   const rate = typeof raw.speechRate === 'number' && Number.isFinite(raw.speechRate) ? raw.speechRate : 1;
@@ -170,7 +199,7 @@ export function sanitizeSessionSettings(input: unknown): SessionSettings {
   return {
     channels: {
       outgoing: sanitizeChannel(rawChannels.outgoing, defaults.channels.outgoing),
-      incoming: sanitizeChannel(rawChannels.incoming, defaults.channels.incoming),
+      incoming: sanitizeChannel(rawChannels.incoming, defaults.channels.incoming, true),
     },
     captionLangs,
     formality: raw.formality === 'informal' ? 'informal' : 'formal',

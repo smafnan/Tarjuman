@@ -21,6 +21,7 @@ import {
 import {
   CAPTIONS_WINDOW_NAME,
   EVERYTHING,
+  outputOfTarget,
   type AppCaptureRequest,
   type AppCaptureStarted,
   type AudioAppList,
@@ -399,11 +400,23 @@ function fromPage(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
 
 function parseCaptureRequest(value: unknown): AppCaptureRequest | null {
   if (typeof value !== 'object' || value === null) return null;
-  const { target, volume } = value as Record<string, unknown>;
+  const { target, volume, avoidOutput } = value as Record<string, unknown>;
   if (typeof target !== 'string' || target === '' || target.length > 260) return null;
-  if (target !== EVERYTHING && !/^[^\\/:*?"<>|]+$/.test(target)) return null;
+  const output = outputOfTarget(target);
+  if (output !== null) {
+    if (!printable(output)) return null;
+  } else if (target !== EVERYTHING && !/^[^\\/:*?"<>|]+$/.test(target)) {
+    return null;
+  }
   if (volume !== null && (typeof volume !== 'number' || !Number.isFinite(volume))) return null;
-  return { target, volume };
+  if (avoidOutput === undefined) return { target, volume };
+  if (typeof avoidOutput !== 'string' || avoidOutput.length > 260 || !printable(avoidOutput)) return null;
+  return { target, volume, avoidOutput };
+}
+
+/** A device name reaches the helper as one argument of its own: printable text only. */
+function printable(text: string): boolean {
+  return ![...text].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
 }
 
 function connectPage(): void {

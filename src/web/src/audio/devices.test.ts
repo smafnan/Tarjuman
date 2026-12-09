@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { isVirtualDevice } from './devices';
+import { defaultOutputName, isVirtualDevice, playsOnName } from './devices';
 
 describe('isVirtualDevice', () => {
   it.each([
@@ -33,5 +33,35 @@ describe('isVirtualDevice', () => {
     '',
   ])('treats "%s" as a real device', (label) => {
     expect(isVirtualDevice(label)).toBe(false);
+  });
+});
+
+describe('the output a channel plays on', () => {
+  const entry = (deviceId: string, label: string, kind: MediaDeviceKind = 'audiooutput') => ({
+    deviceId,
+    kind,
+    label,
+  });
+
+  it('reads the name of the default output from the entry that stands for it', () => {
+    expect(
+      defaultOutputName([
+        entry('default', 'Default - Microphone (USB Headset)', 'audioinput'),
+        entry('default', 'Default - Speakers (USB Headset)'),
+        entry('abc', 'Speakers (USB Headset)'),
+      ]),
+    ).toBe('Speakers (USB Headset)');
+    expect(defaultOutputName([entry('abc', 'Speakers (USB Headset)')])).toBeUndefined();
+    expect(defaultOutputName([entry('default', '')])).toBeUndefined();
+  });
+
+  it('is the chosen output, or the default one for "System default"', () => {
+    const state = {
+      outputs: [{ deviceId: 'b', label: 'Speakers (Realtek Audio)', virtual: false }],
+      defaultOutput: 'Speakers (USB Headset)',
+    };
+    expect(playsOnName(state, 'b')).toBe('Speakers (Realtek Audio)');
+    expect(playsOnName(state, '')).toBe('Speakers (USB Headset)');
+    expect(playsOnName(state, 'gone')).toBeUndefined();
   });
 });

@@ -1,5 +1,7 @@
 import {
   EVERYTHING,
+  HEARD_ONLY_ON_AN_OUTPUT,
+  outputOfTarget,
   pickCallProgram,
   type AppCaptureEvent,
   type AppCaptureStarted,
@@ -8,9 +10,10 @@ import { capturePort, collectCapturePorts, desktop } from '../desktop';
 import { SourceError, type OpenedSource } from './sources';
 
 /**
- * The other side's voice taken straight from the calling program (desktop app only): the
- * Teams app, Zoom, or whatever plays the call, without a screen share and without a second
- * virtual cable. The app captures the program's sound; here it becomes an ordinary stream.
+ * The other side's voice taken straight from the calling program (desktop app only): Zoom,
+ * a browser, or whatever plays the call, without a screen share and without a second virtual
+ * cable; or, for the Teams app, from the output Teams plays the call on, which the app finds
+ * by itself. The app captures the sound; here it becomes an ordinary stream.
  */
 
 /** Where Vite puts the file from src/web/public/worklets. */
@@ -20,10 +23,20 @@ const WORKLET_NAME = 'tarjuman-pcm-source';
 export interface AppAudioOptions {
   /** `AudioApp.exe` of the program, `EVERYTHING`, or '' for the calling app that is running. */
   target: string;
-  /** 0..1: how loud the program itself stays while it is listened to. */
-  level: number;
-  /** The program turned out to be muted in the Windows volume mixer, or no longer is. */
-  onMuted(muted: boolean, label: string): void;
+  /** 0..1: how loud the program itself stays while it is listened to; null leaves it as it is. */
+  level: number | null;
+  /**
+   * The program turned out to be muted in the Windows volume mixer, or no longer is; or, with
+   * `output`, the output listened to is muted or turned all the way down, or no longer.
+   */
+  onMuted(muted: boolean, label: string, output?: string): void;
+  /**
+   * An app heard on its output plays on `output` now and is listened to there, or (`own`)
+   * plays only where the translated voice plays, and is not.
+   */
+  onOutput?(output: string, own: boolean, label: string): void;
+  /** The name of the output the translated voice plays on, when it is known. */
+  ownOutput?: string | undefined;
 }
 
 /** A context whose clock does not depend on a loudspeaker being there, where the browser has one. */
@@ -57,6 +70,15 @@ export async function openAppAudio(options: AppAudioOptions): Promise<OpenedSour
   collectCapturePorts();
 
   const target = await resolveTarget(options.target);
+  const output = outputOfTarget(target);
+  // Listened to on the output it plays on, like a chosen output.
+  const follows = HEARD_ONLY_ON_AN_OUTPUT.has(target);
+  if (output !== null && output === options.ownOutput) {
+    throw new SourceError(
+      `Tarjuman plays the translation on ${output} too, and would hear itself there. Let the ` +
+        'translated voice play on your headset, and the call on an output nobody hears.',
+    );
+  }
   // Listened to from before the start: the first news of a capture can come together with
   // the answer that names it (the program is muted), and would fall between the two.
   const early: AppCaptureEvent[] = [];
@@ -68,8 +90,10 @@ export async function openAppAudio(options: AppAudioOptions): Promise<OpenedSour
   try {
     started = await bridge.startAppCapture({
       target,
-      // Everything cannot be turned down: Tarjuman's own voice is part of what plays.
-      volume: target === EVERYTHING ? null : options.level,
+      // Everything cannot be turned down: Tarjuman's own voice is part of what plays. An
+      // output is one nobody hears, and the original is replayed under the translation.
+      volume: target === EVERYTHING || output !== null || follows ? null : options.level,
+      ...(follows && options.ownOutput ? { avoidOutput: options.ownOutput } : {}),
     });
   } catch (error) {
     stopListening();
@@ -104,17 +128,25 @@ export async function openAppAudio(options: AppAudioOptions): Promise<OpenedSour
       stream: destination.stream,
       label: started.label,
       surface: null,
-      suppressesLocalPlayback: false,
+      // Nobody hears that output: the original is heard only if replayed.
+      suppressesLocalPlayback: output !== null || follows,
       excludesOwnAudio: true,
+      ...(output !== null ? { outputName: output } : {}),
       endMessage: null,
       close: release,
       setOriginalLevel:
-        target === EVERYTHING ? undefined : (level) => bridge.setAppCaptureVolume(started.id, level),
+        target === EVERYTHING || output !== null || follows
+          ? undefined
+          : (level) => bridge.setAppCaptureVolume(started.id, level),
     };
     deliver = (event) => {
       if (event.id !== started.id) return;
       if (event.type === 'muted') {
-        options.onMuted(event.muted, started.label);
+        options.onMuted(event.muted, started.label, event.output);
+        return;
+      }
+      if (event.type === 'output') {
+        options.onOutput?.(event.output, event.own, started.label);
         return;
       }
       source.endMessage = event.message;

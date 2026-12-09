@@ -7,6 +7,7 @@ import {
   type ClientMessage,
   type LiveAudioHeader,
 } from '../../shared/protocol';
+import { LANG_CODES } from '../../shared/languages';
 import { CHANNEL_IDS, sanitizeSessionSettings } from '../../shared/settings';
 
 /**
@@ -32,7 +33,19 @@ const clientMessageSchema = z.discriminatedUnion('type', [
       .string()
       .min(1)
       .max(LIMITS.maxTextChars * 2),
+    lang: z.enum(LANG_CODES).optional(),
+    translations: z.partialRecord(z.enum(LANG_CODES), z.string().max(LIMITS.maxTextChars * 2)).optional(),
+    voice: z.boolean().optional(),
   }),
+  z.object({
+    type: z.literal('room.join'),
+    code: z.string().min(1).max(200),
+    name: z.string().min(1).max(200),
+    server: z.string().max(500).optional(),
+    token: z.string().max(500).optional(),
+  }),
+  z.object({ type: z.literal('room.leave') }),
+  z.object({ type: z.literal('room.presence'), active: z.boolean(), audible: z.boolean() }),
   z.object({ type: z.literal('utterance.cancel'), id: utteranceId }),
   z.object({ type: z.literal('utterance.commit'), id: utteranceId, channel }),
   z.object({ type: z.literal('speech.start'), channel }),

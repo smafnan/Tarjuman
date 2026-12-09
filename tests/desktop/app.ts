@@ -17,7 +17,7 @@ export interface LaunchedApp {
  * Starts the built desktop app with offline fake providers, its own fresh home folder and
  * its own port, so that tests neither see each other's settings nor fight over the port.
  */
-export async function launchApp(port: number): Promise<LaunchedApp> {
+export async function launchApp(port: number, env: Record<string, string> = {}): Promise<LaunchedApp> {
   const home = mkdtempSync(path.join(tmpdir(), 'tarjuman-desktop-test-'));
   const app = await _electron.launch({
     args: ['.'],
@@ -27,6 +27,7 @@ export async function launchApp(port: number): Promise<LaunchedApp> {
       TARJUMAN_MOCK: '1',
       TARJUMAN_DESKTOP_HOME: home,
       DESKTOP_PORT: String(port),
+      ...env,
     },
   });
   const close = async () => {

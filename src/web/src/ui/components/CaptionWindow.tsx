@@ -48,11 +48,19 @@ function sizeOf(text: string): 'l' | 'm' | 's' {
   return text.length <= 150 ? 'm' : 's';
 }
 
-function Head({ channel, textMs }: { channel: ChannelId; textMs?: number | null }) {
+function Head({
+  channel,
+  speaker,
+  textMs,
+}: {
+  channel: ChannelId;
+  speaker?: string | null;
+  textMs?: number | null;
+}) {
   return (
     <p className="caption__head">
       <span className="nuqta" aria-hidden="true" />
-      <span className="caption__who">{CHANNEL_COPY[channel].tag}</span>
+      <span className="caption__who">{speaker ?? CHANNEL_COPY[channel].tag}</span>
       {textMs !== null && textMs !== undefined ? (
         <span
           className="caption__took"
@@ -68,7 +76,7 @@ function Head({ channel, textMs }: { channel: ChannelId; textMs?: number | null 
 function Caption({ entry, reading }: { entry: TranscriptEntry; reading: Reading }) {
   return (
     <li className={`caption caption--${entry.channel}`}>
-      <Head channel={entry.channel} textMs={entry.textMs} />
+      <Head channel={entry.channel} speaker={entry.speaker} textMs={entry.textMs} />
       {reading.main ? (
         <LangText
           lang={reading.mainLang}

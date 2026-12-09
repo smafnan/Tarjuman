@@ -14,6 +14,8 @@ Start with `README.md` and `docs/ARCHITECTURE.md`.
 | Path                     | What lives there                                                                                                |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------- |
 | `src/shared/`            | Wire protocol, settings, REST contracts, language registry. No dependencies.                                    |
+| `src/shared/room.ts`     | The protocol between the apps and the hub, and `sameSaying`. Change it like the wire protocol.                  |
+| `src/server/room/`       | Rooms: the hub (`npm run hub`) and each app's link to it.                                                       |
 | `src/server/providers/`  | One file per provider, the provider interfaces (`types.ts`) and the fallback chain (`chain.ts`).                |
 | `src/server/pipeline/`   | Per-call logic: ordering, hallucination filter, speech chunking, conversation memory.                           |
 | `src/server/http/`       | Fastify app, WebSocket transport, validation, origin checks.                                                    |
@@ -68,6 +70,7 @@ npm run desktop    # build, then the desktop app (Electron) from the project
 npm run desktop:mock # the same with offline fakes instead of providers
 npm run test:desktop # tests of the desktop app (builds first)
 npm run start:mock # the built server with offline fakes instead of providers
+npm run hub        # the room hub of an office (needs HUB_TOKEN; build first)
 npm run package    # Windows: release/Tarjuman-Setup-<version>.exe (needs Inno Setup 6, x64)
 ```
 

@@ -1,24 +1,43 @@
 // TarjumanAudio.exe: how the desktop app hears one program on Windows.
 //
 // Windows can hand over the sound of a single program together with everything that program
-// started ("process loopback", Windows 10 version 2004 and newer). A calling app such as the
-// Teams desktop app is heard this way without a screen share and without a second virtual
-// cable, and Tarjuman's own voice is never part of it. Chromium offers this to web pages only
-// for the whole computer, so the desktop app starts this small program instead:
+// started ("process loopback", Windows 10 version 2004 and newer). A calling app such as Zoom
+// is heard this way without a screen share and without a second virtual cable, and Tarjuman's
+// own voice is never part of it. Chromium offers this to web pages only for the whole
+// computer, so the desktop app starts this small program instead.
+//
+// The Teams desktop app is the exception: its call reaches neither kind of process loopback
+// (measured 2026-12-09 in Teams calls: the call's mixer entry moved, a capture of Teams, of its
+// process that owns that entry, and of everything except one program all stayed at zero,
+// while the output device's own loopback carried the call). Teams is therefore told to play
+// the call on an output nobody listens to, and that output is captured whole: one named
+// (--device), or the one the program's mixer entries play on, found while it runs (--follow).
+// That output is never muted: Teams plays the call as silence on an output that is muted or
+// turned all the way down (measured 2026-12-09 in a Teams call), so the helper only reports it.
 //
 //   TarjumanAudio apps    [--self PID] [--also a.exe,b.exe] [--state-file FILE]
 //       One line of JSON on stdout: the programs that play sound, and those named by --also
 //       that run without having played any yet (calling apps before the call).
-//   TarjumanAudio capture (--include PID | --exclude PID) [--volume 0.02..1] [--state-file FILE]
-//       The sound of that program (or of everything except it) on stdout, as 16-bit mono PCM
-//       at 48 kHz, until stdin closes or says "quit". Events are JSON lines on stderr.
+//   TarjumanAudio capture (--include PID | --exclude PID | --device NAME) [--volume 0.02..1]
+//                         [--state-file FILE]
+//       The sound of that program (or of everything except it, or of everything that plays
+//       on the output device of that name) on stdout, as 16-bit mono PCM at 48 kHz, until
+//       stdin closes or says "quit". Events are JSON lines on stderr.
 //       With --volume the program itself is turned down in the Windows mixer while it plays
 //       ("volume 0.1" on stdin changes it), and gets its volume back when it falls silent and
-//       when the capture ends.
+//       when the capture ends. With --device, a "silenced" event says whenever the output is
+//       muted, or turned all the way down, or no longer.
+//   TarjumanAudio capture --follow a.exe [--avoid NAME] [--self PID]
+//       Like --device, on the output where that program (and what it started) plays now,
+//       never on the output named by --avoid nor on one where the process tree of --self
+//       plays (Tarjuman's own voice). Sound starts once the program plays somewhere; it moves
+//       along when the program moves to another output. An "output" event names the output
+//       listened to, or, with "own":true, the avoided one the program plays on instead;
+//       "silenced" events as with --device.
 //   TarjumanAudio restore --state-file FILE
 //       Give back the volume that a capture could not give back itself (it was killed, or
 //       the program was closed while it played). Not while a capture is running.
-//   TarjumanAudio measure (--include PID | --exclude PID) [--volume 0.02..1] [--seconds N]
+//   TarjumanAudio measure (--include PID | --exclude PID | --device NAME) [--volume 0.02..1] [--seconds N]
 //   TarjumanAudio set --include PID [--volume 0..1] [--mute on|off]
 //       For checks and tests: the level of what a capture delivers, and the mixer of a program.
 //
@@ -73,6 +92,55 @@ interface IMMDevice
 {
     [PreserveSig]
     int Activate(ref Guid iid, int context, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object instance);
+
+    [PreserveSig]
+    int OpenPropertyStore(int access, out IPropertyStore store);
+}
+
+[ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPropertyStore
+{
+    [PreserveSig]
+    int GetCount(out int count);
+
+    [PreserveSig]
+    int GetAt(int index, out PropertyKey key);
+
+    [PreserveSig]
+    int GetValue(ref PropertyKey key, out PropVariant value);
+}
+
+[StructLayout(LayoutKind.Sequential)]
+struct PropertyKey
+{
+    public Guid Format;
+    public int Id;
+}
+
+/// <summary>Only what a string property needs: its type and the pointer to its text.</summary>
+[StructLayout(LayoutKind.Explicit, Size = 24)]
+struct PropVariant
+{
+    [FieldOffset(0)] public short Type;
+    [FieldOffset(8)] public IntPtr Pointer;
+}
+
+[ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume
+{
+    [PreserveSig] int RegisterControlChangeNotify(IntPtr notify);
+    [PreserveSig] int UnregisterControlChangeNotify(IntPtr notify);
+    [PreserveSig] int GetChannelCount(out uint count);
+    [PreserveSig] int SetMasterVolumeLevel(float level, ref Guid context);
+    [PreserveSig] int SetMasterVolumeLevelScalar(float level, ref Guid context);
+    [PreserveSig] int GetMasterVolumeLevel(out float level);
+    [PreserveSig] int GetMasterVolumeLevelScalar(out float level);
+    [PreserveSig] int SetChannelVolumeLevel(uint channel, float level, ref Guid context);
+    [PreserveSig] int SetChannelVolumeLevelScalar(uint channel, float level, ref Guid context);
+    [PreserveSig] int GetChannelVolumeLevel(uint channel, out float level);
+    [PreserveSig] int GetChannelVolumeLevelScalar(uint channel, out float level);
+    [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid context);
+    [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
 }
 
 [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -487,6 +555,9 @@ sealed class MixerSession
     public string Instance;
     public bool Playing;
     public ISimpleAudioVolume Volume;
+    /// <summary>The output it plays on, and the name Windows shows for that output.</summary>
+    public IMMDevice Device;
+    public string DeviceName;
 }
 
 static class Mixer
@@ -510,6 +581,7 @@ static class Mixer
         {
             IMMDevice device;
             if (devices.Item(d, out device) != 0) continue;
+            string deviceName = Outputs.NameOf(device);
             object activated;
             if (device.Activate(ref managerId, AllContexts, IntPtr.Zero, out activated) != 0) continue;
             IAudioSessionEnumerator sessions;
@@ -531,6 +603,8 @@ static class Mixer
                 control.GetSessionInstanceIdentifier(out session.Instance);
                 if (session.Instance == null) session.Instance = session.Identifier + "|" + session.ProcessId.ToString(CultureInfo.InvariantCulture);
                 session.Volume = control as ISimpleAudioVolume;
+                session.Device = device;
+                session.DeviceName = deviceName;
                 if (session.Volume != null) found.Add(session);
             }
         }
@@ -833,6 +907,94 @@ sealed class Attenuator
 }
 
 // ---------------------------------------------------------------------------------------------
+// Output devices, by the name Windows shows for them
+// ---------------------------------------------------------------------------------------------
+
+static class Outputs
+{
+    const int Render = 0;
+    const int ActiveDevices = 1;
+    static readonly PropertyKey FriendlyName = new PropertyKey
+    {
+        Format = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"),
+        Id = 14,
+    };
+
+    public static string NameOf(IMMDevice device)
+    {
+        IPropertyStore store;
+        if (device.OpenPropertyStore(0, out store) != 0) return null;
+        PropertyKey key = FriendlyName;
+        PropVariant value;
+        if (store.GetValue(ref key, out value) != 0 || value.Pointer == IntPtr.Zero) return null;
+        return Marshal.PtrToStringUni(value.Pointer);
+    }
+
+    /// <summary>The plugged-in output of that name (the page knows devices by the same name).</summary>
+    public static IMMDevice Find(string name)
+    {
+        IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+        IMMDeviceCollection devices;
+        if (enumerator.EnumAudioEndpoints(Render, ActiveDevices, out devices) != 0)
+            throw new HelperException("The output devices could not be listed", 0);
+        uint count;
+        devices.GetCount(out count);
+        for (uint i = 0; i < count; i++)
+        {
+            IMMDevice device;
+            if (devices.Item(i, out device) != 0) continue;
+            string found = NameOf(device);
+            if (found != null && string.Equals(found.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase)) return device;
+        }
+        throw new HelperException("The output \"" + name + "\" is not plugged in", 0);
+    }
+
+    public static IAudioEndpointVolume Volume(IMMDevice device)
+    {
+        Guid id = typeof(IAudioEndpointVolume).GUID;
+        object activated;
+        if (device.Activate(ref id, 1, IntPtr.Zero, out activated) != 0) return null;
+        return (IAudioEndpointVolume)activated;
+    }
+}
+
+/// <summary>
+/// Whether an output is muted or turned all the way down. Teams then plays the call there as
+/// silence, also to the output's own loopback (measured), so it has to be said.
+/// </summary>
+sealed class OutputSilence
+{
+    readonly IAudioEndpointVolume volume;
+    bool reported;
+
+    public OutputSilence(IMMDevice device)
+    {
+        volume = Outputs.Volume(device);
+    }
+
+    public bool Silenced
+    {
+        get
+        {
+            bool muted;
+            float level;
+            if (volume == null) return false;
+            if (volume.GetMute(out muted) == 0 && muted) return true;
+            return volume.GetMasterVolumeLevelScalar(out level) == 0 && level < 0.005f;
+        }
+    }
+
+    /// <summary>True when it changed since the last time asked; the first time, only if silenced.</summary>
+    public bool Changed(out bool silenced)
+    {
+        silenced = Silenced;
+        if (silenced == reported) return false;
+        reported = silenced;
+        return true;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // The capture itself
 // ---------------------------------------------------------------------------------------------
 
@@ -845,6 +1007,7 @@ sealed class LoopbackCapture
     const uint ConvertFormat = 0x80000000;
     const uint ConvertQuality = 0x08000000;
     const uint SilentPacket = 0x2;
+    const int DeviceInvalidated = unchecked((int)0x88890004);
 
     readonly IAudioClient client;
     readonly IAudioCaptureClient capture;
@@ -858,15 +1021,27 @@ sealed class LoopbackCapture
     /// <summary>What the captured sound is multiplied by: what the mixer took away from it.</summary>
     public volatile float Gain = 1f;
 
+    /// <summary>One program and what it started, or everything except them.</summary>
     public LoopbackCapture(uint processId, bool exclude)
+        : this(() => Activate(processId, exclude))
+    {
+    }
+
+    /// <summary>Everything that plays on one output device.</summary>
+    public LoopbackCapture(IMMDevice device)
+        : this(() => ActivateOutput(device))
+    {
+    }
+
+    LoopbackCapture(Func<IAudioClient> activate)
     {
         // Floating point first: sound that was turned down in the mixer keeps all its detail.
-        IAudioClient candidate = Activate(processId, exclude);
+        IAudioClient candidate = activate();
         bool asFloat = true;
         int result = Initialize(candidate, true);
         if (result != 0)
         {
-            candidate = Activate(processId, exclude);
+            candidate = activate();
             asFloat = false;
             result = Initialize(candidate, false);
             if (result != 0) throw new HelperException("Windows refused the capture format", result);
@@ -906,6 +1081,15 @@ sealed class LoopbackCapture
     static void Check(int result, string what)
     {
         if (result != 0) throw new HelperException("The capture could not start (" + what + ")", result);
+    }
+
+    static IAudioClient ActivateOutput(IMMDevice device)
+    {
+        Guid clientId = typeof(IAudioClient).GUID;
+        object activated;
+        int result = device.Activate(ref clientId, 1, IntPtr.Zero, out activated);
+        if (result != 0 || activated == null) throw new HelperException("Windows refused to capture this output", result);
+        return (IAudioClient)activated;
     }
 
     static IAudioClient Activate(uint processId, bool exclude)
@@ -953,7 +1137,10 @@ sealed class LoopbackCapture
         while (true)
         {
             uint next;
-            if (capture.GetNextPacketSize(out next) != 0 || next == 0) return;
+            int asked = capture.GetNextPacketSize(out next);
+            // An output that was unplugged delivers nothing ever again: say so instead of going quiet.
+            if (asked == DeviceInvalidated) throw new HelperException("The output was unplugged or switched off", asked);
+            if (asked != 0 || next == 0) return;
             IntPtr data;
             uint packet, flags;
             ulong position, clock;
@@ -1190,17 +1377,28 @@ static class Program
         return value != null && float.TryParse(value, NumberStyles.Float, Plain, out level);
     }
 
-    static void Targets(Dictionary<string, string> options, string command, out uint include, out uint exclude)
+    /// <summary>What is captured: a program (`include`), everything except one (`exclude`), or an output (`device`).</summary>
+    static void Targets(Dictionary<string, string> options, string command, out uint include, out uint exclude, out IMMDevice device)
     {
         include = ProcessOption(options, "include");
         exclude = ProcessOption(options, "exclude");
-        if ((include == 0) == (exclude == 0)) throw new HelperException(command + " needs --include PID or --exclude PID", 0);
+        string name = Option(options, "device");
+        int given = (include != 0 ? 1 : 0) + (exclude != 0 ? 1 : 0) + (string.IsNullOrEmpty(name) ? 0 : 1);
+        if (given != 1) throw new HelperException(command + " needs one of --include PID, --exclude PID, --device NAME", 0);
+        device = string.IsNullOrEmpty(name) ? null : Outputs.Find(name);
+    }
+
+    static LoopbackCapture Open(uint include, uint exclude, IMMDevice device)
+    {
+        return device != null ? new LoopbackCapture(device) : new LoopbackCapture(include != 0 ? include : exclude, include == 0);
     }
 
     static int Capture(Dictionary<string, string> options)
     {
+        if (Option(options, "follow") != null) return Follow(options);
         uint include, exclude;
-        Targets(options, "capture", out include, out exclude);
+        IMMDevice device;
+        Targets(options, "capture", out include, out exclude, out device);
         string stateFile = Option(options, "state-file");
 
         IntPtr target = IntPtr.Zero;
@@ -1210,36 +1408,15 @@ static class Program
             if (target == IntPtr.Zero) throw new HelperException("The program is not running", 0);
         }
 
-        // Turning down applies to one program: with --exclude there is none to turn down.
+        // Turning down applies to one program: with --exclude or --device there is none to turn down.
         float level;
         Attenuator attenuator = include != 0 && LevelOption(options, out level) ? new Attenuator(include, level, stateFile) : null;
-        LoopbackCapture capture = new LoopbackCapture(include != 0 ? include : exclude, include == 0);
+        OutputSilence silence = device != null ? new OutputSilence(device) : null;
+        string deviceName = Option(options, "device");
+        LoopbackCapture capture = Open(include, exclude, device);
         Stream output = Console.OpenStandardOutput();
         string reason = "stopped";
-
-        Console.CancelKeyPress += delegate(object sender, ConsoleCancelEventArgs e)
-        {
-            e.Cancel = true;
-            stopping = true;
-        };
-        Thread reader = new Thread(delegate()
-        {
-            try
-            {
-                string line;
-                while ((line = Console.In.ReadLine()) != null)
-                {
-                    line = line.Trim();
-                    if (line == "quit") break;
-                    lock (commands) commands.Enqueue(line);
-                }
-            }
-            catch (IOException) { }
-            // The app that started this is gone, or said so: nothing may stay turned down.
-            stopping = true;
-        });
-        reader.IsBackground = true;
-        reader.Start();
+        ListenForCommands();
 
         try
         {
@@ -1296,6 +1473,8 @@ static class Program
 
                 if (now < nextCheck) continue;
                 nextCheck = now + 150;
+                bool silenced;
+                if (silence != null && silence.Changed(out silenced)) Event("silenced", "name", deviceName, "silenced", silenced);
                 if (target != IntPtr.Zero && Native.WaitForSingleObject(target, 0) == 0)
                 {
                     reason = "exited";
@@ -1326,18 +1505,239 @@ static class Program
         return reason == "exited" ? 3 : 0;
     }
 
+    static void ListenForCommands()
+    {
+        Console.CancelKeyPress += delegate(object sender, ConsoleCancelEventArgs e)
+        {
+            e.Cancel = true;
+            stopping = true;
+        };
+        Thread reader = new Thread(delegate()
+        {
+            try
+            {
+                string line;
+                while ((line = Console.In.ReadLine()) != null)
+                {
+                    line = line.Trim();
+                    if (line == "quit") break;
+                    lock (commands) commands.Enqueue(line);
+                }
+            }
+            catch (IOException) { }
+            // The app that started this is gone, or said so: nothing may stay turned down.
+            stopping = true;
+        });
+        reader.IsBackground = true;
+        reader.Start();
+    }
+
+    /// <summary>Where a program plays right now.</summary>
+    sealed class Whereabouts
+    {
+        /// <summary>Outputs it may be listened to on, one entry of it on each.</summary>
+        public readonly List<MixerSession> Allowed = new List<MixerSession>();
+        /// <summary>Outputs it plays on that Tarjuman's own voice plays on too.</summary>
+        public readonly List<string> Avoided = new List<string>();
+
+        public bool AllowedHas(string name)
+        {
+            return Allowed.Exists(delegate(MixerSession session) { return SameName(session.DeviceName, name); });
+        }
+    }
+
+    static bool SameName(string a, string b)
+    {
+        return a != null && b != null && string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// The processes as last listed. Listing them all is most of what a look costs (about 18 ms
+    /// against 4.5 ms for the mixer entries, measured), so they are listed again only when the
+    /// processes that have mixer entries are not the same as at the last look.
+    /// </summary>
+    static ProcessTree knownTree;
+    static string knownEntries;
+
+    static Whereabouts Locate(string exe, string avoid, uint self)
+    {
+        Whereabouts found = new Whereabouts();
+        HashSet<string> program = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { exe };
+        List<MixerSession> sessions = Mixer.Sessions();
+        List<uint> ids = new List<uint>();
+        foreach (MixerSession session in sessions) ids.Add(session.ProcessId);
+        ids.Sort();
+        string entries = string.Join(",", ids);
+        if (knownTree == null || entries != knownEntries)
+        {
+            knownTree = new ProcessTree();
+            knownEntries = entries;
+        }
+        ProcessTree tree = knownTree;
+        // Where Tarjuman plays (the translation, the voice it sends into the call) it would hear
+        // itself. Not this process: listening to an output gives it an entry there too.
+        uint me = (uint)Process.GetCurrentProcess().Id;
+        List<string> own = new List<string>();
+        if (avoid != null) own.Add(avoid);
+        foreach (MixerSession session in sessions)
+        {
+            if (self == 0 || session.ProcessId == me || session.DeviceName == null) continue;
+            if (tree.IsWithin(session.ProcessId, self)) own.Add(session.DeviceName);
+        }
+        foreach (MixerSession session in sessions)
+        {
+            // Entries stay listed after a call; only one that plays tells where the call is.
+            if (!session.Playing || session.DeviceName == null) continue;
+            ProcessInfo root = tree.RootOf(session.ProcessId, program);
+            if (root == null || !string.Equals(root.Exe, exe, StringComparison.OrdinalIgnoreCase)) continue;
+            string name = session.DeviceName;
+            if (own.Exists(delegate(string avoided) { return SameName(avoided, name); }))
+            {
+                if (!found.Avoided.Exists(delegate(string known) { return SameName(known, name); })) found.Avoided.Add(name);
+            }
+            else if (!found.AllowedHas(name))
+            {
+                found.Allowed.Add(session);
+            }
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// capture --follow: listens to the output a program plays on, found while it runs. Teams
+    /// opens its call's entries on the output chosen as its Speaker only when the call starts,
+    /// so the capture is usually started before there is anything to find.
+    /// </summary>
+    static int Follow(Dictionary<string, string> options)
+    {
+        string exe = Option(options, "follow");
+        string avoid = Option(options, "avoid");
+        uint self = ProcessOption(options, "self");
+        // Long enough for a chime on the headset at the start of a call to be over before the
+        // call itself starts on its own output; short against a call that is lost meanwhile.
+        const long OwnPatienceMs = 4000;
+        const long LookEveryMs = 500;
+
+        Stream output = Console.OpenStandardOutput();
+        LoopbackCapture capture = null;
+        OutputSilence silence = null;
+        string current = null;
+        string reportedOwn = null;
+        long ownSince = -1;
+        string reason = "stopped";
+        Action<byte[], int> write = delegate(byte[] data, int length) { output.Write(data, 0, length); };
+        Action leave = delegate()
+        {
+            if (capture != null) capture.Stop();
+            capture = null;
+            silence = null;
+            current = null;
+        };
+        ListenForCommands();
+
+        try
+        {
+            Event("started", "rate", LoopbackCapture.Rate, "channels", 1, "format", "s16le");
+            Stopwatch clock = Stopwatch.StartNew();
+            long nextLook = 0;
+            long looks = 0;
+            while (!stopping)
+            {
+                if (capture != null)
+                {
+                    try
+                    {
+                        capture.Pump(100, write);
+                    }
+                    catch (HelperException)
+                    {
+                        // Unplugged or switched off: the program is looked for again.
+                        leave();
+                    }
+                    output.Flush();
+                }
+                else
+                {
+                    Thread.Sleep(100);
+                }
+                NextCommand();
+
+                long now = clock.ElapsedMilliseconds;
+                if (now < nextLook) continue;
+                nextLook = now + LookEveryMs;
+                // Each look opens Windows audio objects for every output's entries, and their
+                // handles go only when they are collected; with so little else allocated here
+                // that takes long (handles grew by about 550 a minute, measured).
+                if (++looks % 20 == 0)
+                {
+                    GC.Collect();
+                    GC.WaitForPendingFinalizers();
+                }
+                Whereabouts where = Locate(exe, avoid, self);
+                bool silenced;
+                if (silence != null && silence.Changed(out silenced)) Event("silenced", "name", current, "silenced", silenced);
+                if (current != null && where.AllowedHas(current)) continue;
+                if (where.Allowed.Count > 0)
+                {
+                    MixerSession next = where.Allowed[0];
+                    leave();
+                    try
+                    {
+                        capture = new LoopbackCapture(next.Device);
+                    }
+                    catch (HelperException)
+                    {
+                        // Gone between looking and opening: looked for again next time.
+                        continue;
+                    }
+                    current = next.DeviceName.Trim();
+                    silence = new OutputSilence(next.Device);
+                    ownSince = -1;
+                    reportedOwn = null;
+                    Event("output", "name", current, "own", false);
+                    continue;
+                }
+                // Playing only where Tarjuman's own voice plays, for longer than a chime: said
+                // once.
+                if (where.Avoided.Count == 0)
+                {
+                    ownSince = -1;
+                    continue;
+                }
+                if (ownSince < 0) ownSince = now;
+                if (now - ownSince >= OwnPatienceMs && !SameName(reportedOwn, where.Avoided[0]))
+                {
+                    reportedOwn = where.Avoided[0].Trim();
+                    Event("output", "name", reportedOwn, "own", true);
+                }
+            }
+        }
+        catch (IOException)
+        {
+            // Nobody reads the sound any more.
+            reason = "closed";
+        }
+        finally
+        {
+            leave();
+        }
+        Event("ended", "reason", reason);
+        return 0;
+    }
+
     // ---- measure and set (checks and tests) ---------------------------------------------
 
     static int Measure(Dictionary<string, string> options)
     {
         uint include, exclude;
-        Targets(options, "measure", out include, out exclude);
+        IMMDevice device;
+        Targets(options, "measure", out include, out exclude, out device);
         double seconds;
         if (!double.TryParse(Option(options, "seconds") ?? "2", NumberStyles.Float, Plain, out seconds)) seconds = 2;
 
         float level;
         Attenuator attenuator = include != 0 && LevelOption(options, out level) ? new Attenuator(include, level, null) : null;
-        LoopbackCapture capture = new LoopbackCapture(include != 0 ? include : exclude, include == 0);
+        LoopbackCapture capture = Open(include, exclude, device);
         long frames = 0;
         double squares = 0;
         int peak = 0;

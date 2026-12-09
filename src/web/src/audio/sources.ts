@@ -14,10 +14,18 @@ export interface OpenedSource {
   label: string;
   /** For display capture: what was shared ("browser" tab, "window" or "monitor" = whole screen). */
   surface: 'browser' | 'window' | 'monitor' | null;
-  /** True when the captured tab is muted locally, so we must replay the original ourselves. */
+  /**
+   * True when the person does not hear the original otherwise (a muted tab, an output nobody
+   * hears that is listened to), so we must replay it ourselves.
+   */
   suppressesLocalPlayback: boolean;
   /** True when the capture excludes the audio this page plays (no self-capture loop). */
   excludesOwnAudio: boolean;
+  /**
+   * For an output device that is listened to whole: its name. Whatever this page plays on the
+   * same output would be heard back, so it must play elsewhere.
+   */
+  outputName?: string;
   /** Why the source ended by itself, in words for the user, when it knows. */
   endMessage?: string | null;
   /** Releases what the source holds besides its stream. */

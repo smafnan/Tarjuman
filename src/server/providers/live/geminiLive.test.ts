@@ -371,6 +371,15 @@ describe('GeminiLiveProvider', () => {
     if (reason) expect(closes[0]?.message).toContain(reason);
   });
 
+  it('reports a session the service ended for inactivity as a normal end, not as a quota', async () => {
+    const { service, closes, log } = await opened();
+    // Word for word what the service said after two minutes in which nobody spoke.
+    service.socket().close(1008, 'Session closed due to client inactivity.');
+    await waitFor(() => log.length === 1, 'onClose');
+    expect(log).toEqual(['close:normal']);
+    expect(closes).toEqual([undefined]);
+  });
+
   it('reports a connection that was cut as unavailable', async () => {
     const { service, closes } = await opened();
     service.socket().terminate();

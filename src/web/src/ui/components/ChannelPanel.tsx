@@ -2,9 +2,16 @@ import { Mic, MonitorSpeaker, SlidersHorizontal, Square, TriangleAlert, Volume2 
 import { useId, useMemo, useRef, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
-import { EVERYTHING } from '../../../../shared/desktop';
+import { EVERYTHING, outputOfTarget } from '../../../../shared/desktop';
 import { LANGUAGES, type LangCode } from '../../../../shared/languages';
-import { SPEECH_RATE_MAX, SPEECH_RATE_MIN, type ChannelId, type Engine } from '../../../../shared/settings';
+import {
+  engineOf,
+  followsOriginal,
+  SPEECH_RATE_MAX,
+  SPEECH_RATE_MIN,
+  type ChannelId,
+  type Engine,
+} from '../../../../shared/settings';
 import { useAppStore } from '../../state/store';
 import type { IncomingSourceKind } from '../../state/types';
 import { controller } from '../controller';
@@ -16,7 +23,7 @@ import { cx } from '../lib/cx';
 import { deviceOptions } from '../lib/devices';
 import { engineLine, engineStatus, ENGINE_LABEL, type EngineSituation } from '../lib/engine';
 import { formatPercent, formatRate, formatSeconds } from '../lib/format';
-import { programNote, programOptions } from '../lib/programs';
+import { followedProgram, programNote, programOptions, programWarns } from '../lib/programs';
 import { createHoldKey } from '../lib/pushToTalk';
 import { SelectField, Segmented, Slider, Spinner, Switch } from './controls';
 import { Dialog } from './Dialog';
@@ -57,6 +64,7 @@ function Lamp({ channel }: { channel: ChannelId }) {
 /** What the words about a side's engine are made from, read from the store. */
 function useEngineSituation(channel: ChannelId): EngineSituation {
   const engine = useAppStore((state) => state.settings.session.channels[channel].engine);
+  const untranslated = useAppStore((state) => followsOriginal(state.settings.session.channels[channel]));
   const server = useAppStore((state) => state.server?.live ?? null);
   const runtime = useAppStore(
     useShallow((state) => {
@@ -64,7 +72,7 @@ function useEngineSituation(channel: ChannelId): EngineSituation {
       return { live: c.live, liveNote: c.liveNote, capturing: c.capture === 'capturing' };
     }),
   );
-  return { channel, engine, server, ...runtime };
+  return { channel, engine, server, untranslated, ...runtime };
 }
 
 function CaptureStatus({ channel }: { channel: ChannelId }) {
@@ -381,10 +389,29 @@ function IncomingControls() {
   // The desktop app listens to the calling program itself; a browser shares a tab or screen.
   const fromProgram = local.sourceKind === 'app';
   const programs = useAudioApps(devices.canCaptureApps);
+  // The output the translated voice plays on: never one to listen to the call on.
+  const ownOutput = local.sinkId
+    ? devices.outputs.find((device) => device.deviceId === local.sinkId)?.label
+    : devices.defaultOutput;
+  // An output is listened to whole and kept silent: the original is replayed, not turned down.
+  const fromOutput =
+    fromProgram &&
+    (outputOfTarget(local.appTarget) !== null ||
+      followedProgram(programs.list.apps, local.appTarget) !== null ||
+      (capturing && replaysOriginal));
   const programHint = fromProgram
-    ? programNote(programs.list.apps, local.appTarget, programs.list.supported, programs.list.problem)
+    ? programNote(
+        programs.list.apps,
+        local.appTarget,
+        programs.list.supported,
+        programs.list.problem,
+        ownOutput,
+      )
     : null;
-  const programTrouble = !programs.list.supported || programs.list.problem !== undefined;
+  const programTrouble =
+    !programs.list.supported ||
+    programs.list.problem !== undefined ||
+    programWarns(local.appTarget, ownOutput);
   const sources: { value: IncomingSourceKind; label: string }[] = devices.canCaptureApps
     ? [
         { value: 'app', label: 'A program' },
@@ -410,7 +437,7 @@ function IncomingControls() {
           <SelectField
             label="Program that plays the call"
             value={local.appTarget}
-            options={programOptions(programs.list.apps, local.appTarget)}
+            options={programOptions(programs.list.apps, local.appTarget, devices.outputs, ownOutput)}
             onChange={(appTarget) => update({ incoming: { appTarget } })}
             note={
               programHint ? (
@@ -451,7 +478,7 @@ function IncomingControls() {
       <details className="advanced">
         <summary>Advanced</summary>
         <div className="advanced__body">
-          {fromProgram ? (
+          {fromProgram && !fromOutput ? (
             <Slider
               label="Volume of the call itself"
               value={local.originalGain}
@@ -478,7 +505,7 @@ function IncomingControls() {
                 format={formatPercent}
                 onChange={(originalGain) => update({ incoming: { originalGain } })}
                 disabled={capturing && !replaysOriginal}
-                note="Applies when Tarjuman replays the original: a muted tab, or a virtual cable."
+                note="Applies when Tarjuman replays the original: a muted tab, a virtual cable, or an output it listens to."
               />
               <Switch
                 checked={local.duckOriginal}
@@ -525,7 +552,7 @@ function LiveLine({ label, lang, text }: { label: string; lang: LangCode; text: 
  * changes, and the beginning of a long line is what leaves, never its end.
  */
 function LiveLines({ channel }: { channel: ChannelId }) {
-  const engine = useAppStore((state) => state.settings.session.channels[channel].engine);
+  const engine = useAppStore((state) => engineOf(state.settings.session.channels[channel]));
   const langs = useAppStore(
     useShallow((state) => ({
       source: state.settings.session.channels[channel].sourceLang,
@@ -581,13 +608,17 @@ function EngineSwitch({ channel }: { channel: ChannelId }) {
   );
 }
 
+/** A side in a few words: what is spoken and what it becomes, or that the voice stays as it is. */
 function useFlow(channel: ChannelId): string {
   const flow = useAppStore(
     useShallow((state) => {
       const c = state.settings.session.channels[channel];
-      return { source: c.sourceLang, target: c.targetLang };
+      return { source: c.sourceLang, target: c.targetLang, speak: c.speak };
     }),
   );
+  if (!flow.speak || flow.source === flow.target) {
+    return `${LANGUAGES[flow.source].name}, ${channel === 'outgoing' ? 'my own voice' : 'their own voice'}`;
+  }
   return `${LANGUAGES[flow.source].name} → ${LANGUAGES[flow.target].name}`;
 }
 
