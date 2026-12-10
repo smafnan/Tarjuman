@@ -60,10 +60,29 @@
   }
 }
 
-/* A colleague's name where "THEM" stands otherwise: kept to the width of that column. */
+/* A colleague's name where "THEM" stands otherwise, kept to the space that label has: one
+   line cut short beside the time, and in the gutter beside the columns wrapped word by word,
+   up to three lines. The whole name is the speaker's title. */
 .speaker__name {
   overflow: hidden;
-  max-width: 100%;
+  min-width: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.transcript.is-parallel .speaker {
+  align-items: flex-start;
+}
+
+/* Level with the first line of the name: half of what the line is taller than the mark. */
+.transcript.is-parallel .speaker .nuqta {
+  margin-block-start: calc((1.4em - 6px) / 2);
+}
+
+.transcript.is-parallel .speaker__name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow-wrap: break-word;
+  white-space: normal;
 }

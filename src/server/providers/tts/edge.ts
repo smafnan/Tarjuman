@@ -11,7 +11,7 @@ import { escapeSsmlText, NEURAL_VOICES, resolveVoice, ssmlRate } from './voices'
 /**
  * Microsoft Edge "Read aloud" neural voices over the WebSocket endpoint that the Edge
  * browser itself uses. No key, no sign-up, and the only free source of natural-sounding
- * Urdu (ur-PK) speech.
+ * Urdu speech.
  *
  * This is NOT an official public API. It can change or be withdrawn without notice and
  * Microsoft's terms do not grant third-party use; it is here because a proof of concept
@@ -49,6 +49,15 @@ const STANDBY_REFRESH_MS = 8_000;
  * short.
  */
 const STANDBY_COUNT = 2;
+/**
+ * The voice this endpoint speaks a language in when none is chosen, where it is not the first
+ * of the catalogue. Measured on 2026-12-10 from one office network, with sentences the
+ * endpoint had not spoken before: both Pakistani Urdu voices took about 7 seconds or dropped
+ * the connection, both Indian ones about 1 second, as quick as German and English. Repeated
+ * sentences were quick with every voice, so a test that speaks the same sentence twice does
+ * not show it. Azure, the official service, keeps the catalogue's order.
+ */
+const QUICKER_DEFAULT: Partial<Record<LangCode, string>> = { ur: 'ur-IN-GulNeural' };
 
 const WIN_EPOCH_SECONDS = 11_644_473_600;
 /** The v2 token hashes this fixed prefix followed by the time ticks and the client token. */
@@ -356,7 +365,10 @@ export class EdgeTtsProvider implements TtsProvider {
   }
 
   async synthesize(request: TtsRequest): Promise<TtsResult> {
-    const voice = resolveVoice(request.lang, request.voice);
+    // A chosen voice of the language is kept; otherwise this endpoint's own default.
+    const fits =
+      request.voice !== undefined && resolveVoice(request.lang, request.voice).id === request.voice;
+    const voice = resolveVoice(request.lang, fits ? request.voice : QUICKER_DEFAULT[request.lang]);
     const text = limitTextBytes(request.text.trim());
     if (!text) throw new ProviderError(this.id, 'bad_request', 'nothing to synthesize');
     if (request.signal.aborted) throw new ProviderError(this.id, 'aborted', 'request aborted');

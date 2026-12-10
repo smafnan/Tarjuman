@@ -126,6 +126,12 @@ length) and then everything at once. Tarjuman therefore keeps the first Urdu pie
 55 characters and keeps two connections waiting for requests instead of one. Azure AI Speech
 was not measured in this round.
 
+On 2026-12-10 the two Pakistani Urdu voices of the keyless endpoint were slower still: about
+7 s for a new sentence, or the connection dropped before the audio was complete. The two Indian
+Urdu voices took about 1 s, as quick as German and English. So with `edge`, Urdu is spoken by
+`ur-IN-GulNeural` unless a voice is chosen under Settings; Uzma and Asad can still be chosen.
+This is one afternoon's measurement from one network; Azure keeps Uzma as its first Urdu voice.
+
 Voices: Urdu `ur-PK-UzmaNeural`, `ur-PK-AsadNeural`, `ur-IN-GulNeural`, `ur-IN-SalmanNeural`;
 German `de-DE-KatjaNeural`, `de-DE-ConradNeural` and others; English multilingual voices.
 The list is in `src/server/providers/tts/voices.ts`.

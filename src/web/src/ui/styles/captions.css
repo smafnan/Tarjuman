@@ -167,14 +167,20 @@ body.caption-window--frameless {
   height: 5px;
 }
 
+/* A colleague's long name is cut short before it pushes the timing out of a small window. */
 .caption__who {
+  overflow: hidden;
+  min-width: 0;
   font: 600 9.5px / 1.4 var(--font-display);
   font-stretch: 135%;
   letter-spacing: 0.18em;
+  text-overflow: ellipsis;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .caption__took {
+  flex: none;
   margin-inline-start: auto;
   color: var(--text-faint);
   font: 9.5px / 1.4 var(--font-mono);

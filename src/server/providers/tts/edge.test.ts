@@ -229,7 +229,22 @@ describe('EdgeTtsProvider against a local service', () => {
     const result = await provider.synthesize(
       request({ lang: 'ur', voice: 'de-DE-KatjaNeural', text: 'سلام' }),
     );
-    expect(result.voice).toBe('ur-PK-UzmaNeural');
+    expect(result.voice).toBe('ur-IN-GulNeural');
+  });
+
+  it('speaks Urdu in the quicker Indian voice unless a voice is chosen', async () => {
+    service = await fakeService(speakNormally);
+    const provider = new EdgeTtsProvider({ endpoint: service.url });
+    const automatic = await provider.synthesize(request({ lang: 'ur', text: 'سلام' }));
+    const chosen = await provider.synthesize(
+      request({ lang: 'ur', voice: 'ur-PK-UzmaNeural', text: 'سلام' }),
+    );
+    const german = await provider.synthesize(request({ lang: 'de', text: 'Hallo' }));
+    expect([automatic.voice, chosen.voice, german.voice]).toEqual([
+      'ur-IN-GulNeural',
+      'ur-PK-UzmaNeural',
+      'de-DE-KatjaNeural',
+    ]);
   });
 
   it('adopts the server clock and retries once when the token is rejected', async () => {

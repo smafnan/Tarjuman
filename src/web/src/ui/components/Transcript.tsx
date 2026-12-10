@@ -40,7 +40,7 @@ const SLOW_LATENCY_MS = 4_000;
 /** The languages sit side by side only when each column gets at least this much width. */
 const COLUMN_MIN_PX = 300;
 /** Must match --gutter and --column-gap in layout.css. */
-const GUTTER_PX = 92;
+const GUTTER_PX = 112;
 const COLUMN_GAP_PX = 32;
 
 const DROP_TEXT: Record<DropReason, string> = {

@@ -60,7 +60,9 @@ function Head({
   return (
     <p className="caption__head">
       <span className="nuqta" aria-hidden="true" />
-      <span className="caption__who">{speaker ?? CHANNEL_COPY[channel].tag}</span>
+      <span className="caption__who" title={speaker ?? undefined}>
+        {speaker ?? CHANNEL_COPY[channel].tag}
+      </span>
       {textMs !== null && textMs !== undefined ? (
         <span
           className="caption__took"

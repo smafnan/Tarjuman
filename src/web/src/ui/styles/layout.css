@@ -1221,7 +1221,8 @@
 }
 
 .transcript {
-  --gutter: 92px;
+  /* Wide enough for a colleague's name from a room, a word per line beside its mark. */
+  --gutter: 112px;
   --column-gap: 32px;
   --pad-x: var(--page-x);
 
@@ -1423,6 +1424,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
   color: var(--channel);
   font: 600 10.5px / 1.4 var(--font-display);
   font-stretch: 135%;
