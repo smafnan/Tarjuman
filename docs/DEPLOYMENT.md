@@ -72,15 +72,17 @@ by software.
 
 ## Installing on many computers
 
-Build the setup file once, on a Windows computer with Inno Setup 6:
+Download `Tarjuman-Setup-<version>.exe` from the Releases page of this repository, where each
+release also lists the file's SHA-256 checksum. Or build it yourself, on a Windows computer
+with Inno Setup 6:
 
 ```
 npm ci
 npm run package
 ```
 
-It writes `release\Tarjuman-Setup-<version>.exe`. Copy it to the computers, or to a share
-they can read.
+That writes `release\Tarjuman-Setup-<version>.exe`. Copy the file to the computers, or to a
+share they can read.
 
 A silent installation, for a script or a software distribution tool:
 

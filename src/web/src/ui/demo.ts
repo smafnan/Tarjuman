@@ -53,7 +53,7 @@ function provider(
 
 const SERVER: ServerInfo = {
   name: 'tarjuman',
-  version: '2.0.3',
+  version: '2.2.0',
   protocol: 1,
   keysWritable: true,
   roomPreset: false,
@@ -230,6 +230,57 @@ const TRANSCRIPT: TranscriptEntry[] = [
     textMs: 900,
   }),
   entry(9, { status: 'transcribing', latencyMs: null, textMs: null, timings: null, providers: {} }),
+];
+
+/**
+ * `state=room`: a meeting in a room, as it looks when everything works. Colleagues from the
+ * room are named; the call's other side is not. The same languages as the sample: the call
+ * speaks German, this person speaks Urdu.
+ */
+const ROOM_TRANSCRIPT: TranscriptEntry[] = [
+  ...TRANSCRIPT.filter((item) => ['demo1', 'demo2', 'demo3'].includes(item.id)),
+  entry(10, {
+    createdAt: Date.now() - 110_000,
+    channel: 'incoming',
+    speaker: 'Sara',
+    spokenBy: 'sentence',
+    sourceLang: 'en',
+    sourceText: 'I can add that the load tests passed last night, so the release looks safe.',
+    translations: {
+      ur: 'میں یہ بتا دوں کہ لوڈ ٹیسٹ کل رات کامیاب رہے، اس لیے ریلیز محفوظ لگتی ہے۔',
+      de: 'Ich kann ergänzen, dass die Lasttests letzte Nacht bestanden wurden, das Release sieht also sicher aus.',
+    },
+    audioMs: 0,
+    latencyMs: 2400,
+    textMs: 700,
+  }),
+  entry(11, {
+    createdAt: Date.now() - 100_000,
+    spokenBy: 'sentence',
+    sourceText: 'دو چھوٹے bugs باقی ہیں، لیکن وہ کل تک ٹھیک ہو جائیں گے۔',
+    translations: {
+      de: 'Es sind noch zwei kleine Fehler offen, aber sie werden bis morgen behoben sein.',
+      en: 'Two small bugs remain, but they will be fixed by tomorrow.',
+    },
+    latencyMs: 2300,
+    textMs: 900,
+  }),
+  entry(12, {
+    createdAt: Date.now() - 60_000,
+    channel: 'incoming',
+    speaker: 'Hamza',
+    spokenBy: 'sentence',
+    sourceLang: 'de',
+    sourceText: 'Ich übernehme die beiden Fehler und melde mich morgen früh.',
+    translations: {
+      ur: 'میں دونوں خرابیاں اپنے ذمے لیتا ہوں اور کل صبح اطلاع دوں گا۔',
+      en: 'I will take both bugs and report back tomorrow morning.',
+    },
+    audioMs: 0,
+    latencyMs: 2600,
+    textMs: 800,
+  }),
+  ...TRANSCRIPT.filter((item) => item.id === 'demo8'),
 ];
 
 const sampleTimers: number[] = [];
@@ -472,7 +523,8 @@ function standIn(): AppController {
 /**
  * Extra demo states for looking at them: `?demo=1&state=blocked`, `state=toasts`, `state=idle`,
  * `state=livedown` (live asked for and not running), `state=nolive` (the server has no live
- * model) or `state=warning` (a problem with the capture that the user can fix).
+ * model), `state=warning` (a problem with the capture that the user can fix) or `state=room`
+ * (a meeting in a room, without the sample's errors).
  */
 function demoScenario(): string | null {
   return new URLSearchParams(globalThis.location?.search ?? '').get('state');
@@ -483,6 +535,8 @@ export function loadDemo(): void {
   const scenario = demoScenario();
   // Before the call: nothing captured yet, nothing said.
   const idle = scenario === 'idle';
+  const inRoom = scenario === 'room';
+  const transcript = idle ? [] : inRoom ? ROOM_TRANSCRIPT : TRANSCRIPT;
   // The defaults (sentence for your side, live for theirs), unless the state is about live.
   const bothLive = scenario === 'livedown' || scenario === 'nolive';
   const server: ServerInfo =
@@ -507,6 +561,7 @@ export function loadDemo(): void {
             incoming: { sourceLang: 'de', targetLang: 'ur', engine: 'live' },
           },
         },
+        ...(inRoom ? { room: { name: 'Bilal', code: 'weekly-sync' } } : {}),
       }),
     ),
     connection: 'connected',
@@ -559,9 +614,24 @@ export function loadDemo(): void {
                   }),
           },
         },
-    transcript: idle ? [] : TRANSCRIPT,
-    interpreted: idle ? 0 : TRANSCRIPT.filter((item) => isInterpreted(item.status)).length,
-    lastDelayMs: idle ? null : (TRANSCRIPT.findLast((item) => item.latencyMs !== null)?.latencyMs ?? null),
+    transcript,
+    interpreted: transcript.filter((item) => isInterpreted(item.status)).length,
+    lastDelayMs: transcript.findLast((item) => item.latencyMs !== null)?.latencyMs ?? null,
+    ...(inRoom
+      ? {
+          room: {
+            state: 'joined' as const,
+            code: 'weekly-sync',
+            you: 'm1',
+            members: [
+              { id: 'm1', name: 'Bilal', speaks: 'ur' as const, active: true, audible: false },
+              { id: 'm2', name: 'Sara', speaks: 'en' as const, active: true, audible: false },
+              { id: 'm3', name: 'Hamza', speaks: 'de' as const, active: true, audible: true },
+            ],
+            detail: null,
+          },
+        }
+      : {}),
     devices: {
       inputs: [
         { deviceId: 'headset-in', label: 'Headset Microphone (Jabra Evolve2 65)', virtual: false },
@@ -578,7 +648,7 @@ export function loadDemo(): void {
       canCaptureApps: false,
     },
     notices:
-      idle || scenario === 'studio'
+      idle || inRoom || scenario === 'studio'
         ? []
         : [
             {

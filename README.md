@@ -1,12 +1,23 @@
 # Tarjuman · ترجمان
 
+[![Windows 10 and 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6)](#windows-the-desktop-app)
+[![Browser version: Chrome and Edge](https://img.shields.io/badge/browser-Chrome%20%7C%20Edge-4285F4)](#from-the-source-any-system)
+[![Urdu, German, English](https://img.shields.io/badge/languages-Urdu%20%C2%B7%20German%20%C2%B7%20English-6E7781)](#languages)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-2EA44F)](LICENSE)
+
 **A live voice interpreter for calls.** You speak Urdu, the other side hears German. They
 speak German, you hear Urdu. Everything is also shown as captions, with English alongside.
 All six directions between Urdu, German and English work, and it works next to any calling
 app: Microsoft Teams, Zoom, Google Meet, Webex, Slack, Discord, WhatsApp or another. It runs
 on free tiers; nothing to pay for a proof of concept.
 
-![The Tarjuman interface during a call](docs/images/interface.png)
+**[Download for Windows](../../releases/latest)** · [Quick start](#quick-start) ·
+[A whole office in one meeting](#a-whole-office-in-one-meeting) · [How it works](#how-it-works) ·
+[Troubleshooting](#troubleshooting)
+
+![Tarjuman during a meeting: each sentence in German, English and Urdu, with the colleagues from the room shown by name](docs/images/interface.png)
+
+## Features
 
 - **Two directions at once.** Your microphone is interpreted into a virtual microphone
   that the calling app listens to; the call's audio is interpreted into your headphones.
@@ -17,6 +28,11 @@ on free tiers; nothing to pay for a proof of concept.
 - **Accuracy first in sentence mode.** Urdu is heard by a multimodal model that transcribes
   and translates in one step, checked against a second recognizer, with the conversation so
   far, a glossary of your names and terms, and the right form of address ("Sie" / "آپ").
+- **A whole office in one meeting.** Colleagues who each run Tarjuman join a room. Their apps
+  pass each other the original sentence, so everyone gets one translation from the original
+  into their own language, under the speaker's name. Each person chooses what they speak, what
+  the call hears them in, and what they hear. See
+  [A whole office in one meeting](#a-whole-office-in-one-meeting).
 - **Built for free tiers.** Every step has several providers behind an automatic fallback
   chain, so a rate limit on one does not interrupt the call. When the live engine stalls,
   the sentence engine speaks instead, without anything to switch.
@@ -27,22 +43,43 @@ on free tiers; nothing to pay for a proof of concept.
   no second cable. Everywhere else, and on Windows if you prefer, it runs as a page in Chrome
   or Edge.
 
-> **Status: proof of concept.** The pipeline, the browser audio engine and the interface
-> are covered by automated tests, including a real browser listening to recorded speech.
-> The live engine and the recognizers were measured against the real services on recorded
-> speech (see [What was measured](#what-was-measured)). What has not been tried is a real
-> call in each calling app. Run `npm run doctor` after adding your keys: it tests every
-> provider, including the live model, and tells you exactly what works. See
+> **Status: proof of concept.** The pipeline, the browser audio engine, the interface and the
+> built Windows app are covered by automated tests, including a real browser listening to
+> recorded speech. Tarjuman has been used in real Microsoft Teams calls, with Teams in Chrome
+> and with the Teams desktop app. The live engine and the recognizers were measured against
+> the real services on recorded speech (see [What was measured](#what-was-measured)). Not
+> tried yet: a real call in each of the other calling apps, and a real meeting of several
+> people in a room. Run `npm run doctor` after adding your keys: it tests every provider,
+> including the live model, and tells you exactly what works. See
 > [What has and has not been verified](#what-has-and-has-not-been-verified).
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/room.png" alt="The Room dialog: your name, the room's name, and the colleagues in it with the language each speaks">
+      <p><b>Rooms.</b> Colleagues type the same room name. The dialog lists who is in the room,
+      the language each of them speaks, and whether they are in the call.</p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/languages.png" alt="Settings, Languages and style: I speak, the call hears me in, they speak, I hear them in">
+      <p><b>Your own languages.</b> What you speak, what the call hears you in, what the others
+      speak and what you hear them in, and for each side whether it is interpreted live or
+      sentence by sentence.</p>
+    </td>
+  </tr>
+</table>
 
 ## Quick start
 
 ### Windows: the desktop app
 
-On Windows, Tarjuman can be installed as an app. `Tarjuman-Setup-<version>.exe` is one file
-that holds everything: no Node.js, no browser and no administrator rights are needed. There
-is no download page: you build the file from this repository with `npm run package` (see
-[Development](#development)) and find it in `release\`.
+**[Download `Tarjuman-Setup-<version>.exe`](../../releases/latest)** from the latest release.
+It is one file that holds everything: no Node.js, no browser and no administrator rights are
+needed. Each release lists the file's SHA-256 checksum. You can also build the file from this
+repository with `npm run package` (see [Windows installer](#windows-installer)); it is then
+in `release\`.
 
 Run it and start Tarjuman from the Start menu or the desktop. It opens in its own window.
 There is no address to open and no server to start; the server runs inside the app. It
@@ -66,6 +103,11 @@ stay where they are.
    [docs/TEAMS-SETUP.md](docs/TEAMS-SETUP.md).
 
 Wear headphones, then press **Start microphone** and **Capture their audio**.
+
+The **Setup guide** in the app walks through these steps for the app your call is in, and
+shows what it has found, such as the virtual cable:
+
+![The setup guide: choose the app the call is in, then follow its steps](docs/images/setup-guide.png)
 
 **How it hears the call.** The desktop app listens to the calling program itself. There is
 no screen share and no second virtual cable. Under _They speak_ → **Devices and voice**,
@@ -234,8 +276,10 @@ What is not built:
   recognition is pinned to a language on purpose, because automatic detection turned Urdu
   into Hindi too often.
 - People without the app only ever get the one language each speaker sends.
-- The way the apps avoid hearing a colleague twice depends on timing. It has been tested with
-  two app instances on one computer and typed text, not in a real meeting of several people.
+- The way the apps avoid hearing a colleague twice depends on timing. It has been tried with
+  two app instances on one computer, and with one installed app and a scripted second member
+  through a hub on a Linux server reached over a company VPN (a sentence took about 150 ms
+  from one member to the other). It has not been tried in a real meeting of several people.
 - The hub has no user accounts: everyone with the token can join any room whose name they know.
 
 ## How it works
@@ -445,6 +489,9 @@ result files.
 - **The keyless voice** uses the endpoint the Edge browser uses for "Read aloud". It is not
   an official public API and may stop working without notice. For regular use add an
   Azure AI Speech key: same voices, supported API, free tier of 0.5 million characters a month.
+  Through the keyless endpoint, Urdu is spoken by an Indian Urdu voice (Gul) unless you choose
+  another one: in December 2026 its Pakistani voices took about 7 seconds for each new sentence
+  (see [docs/PROVIDERS.md](docs/PROVIDERS.md)).
 - **VB-CABLE** (the usual virtual cable on Windows) is donationware; its licence asks
   companies to pay what they consider fair. BlackHole on macOS is free.
 - **The desktop app turns the calling program down** in the Windows volume mixer while it
@@ -494,10 +541,21 @@ Verified against the real services (November 2026), with the developer's free ke
   seconds took as long as one on a fresh connection minus the handshake (about 300 ms and
   150 ms instead of 540 ms and 400 ms, measured with requests that carry no key).
 
+Used for real (December 2026), on the developer's computer:
+
+- Microsoft Teams calls with Teams in Chrome, and with the Teams desktop app heard on the
+  output it plays the call on ("What plays on" that output).
+- Installing 2.2.0 over 2.1.0, and over an earlier build of 2.2.0. Keys and settings stayed.
+- A room through the hub running as a service on a Linux server, reached over a company VPN:
+  the installed app and a scripted second member exchanged sentences in both directions, each
+  shown under the speaker's name and spoken in the listener's language.
+- The keyless voice's speed for new Urdu sentences, per voice ([docs/PROVIDERS.md](docs/PROVIDERS.md)).
+
 Not verified:
 
 - A real meeting of several people in a room, with Teams. The way the apps avoid hearing a
-  colleague twice has only been tried with two app instances on one computer and typed text.
+  colleague twice has only been tried with two app instances on one computer, and with one
+  app and a scripted member through a hub (above).
 - A real call in each calling app with a virtual cable on your operating system. The
   measurements above are read-aloud recordings, not a conversation.
 - Listening to the Teams desktop app through its own output in a real Teams call. Measured
@@ -507,11 +565,9 @@ Not verified:
   the output was no longer muted. Automatic, which finds the output by itself, has been
   tried only with a recording played into an output in Teams' place (it found the output,
   and the live engine translated what it heard), not yet in a Teams call.
-- Updating an installed 2.0.x in place, and uninstalling 2.1.0. Installing 2.1.0 has been
-  done once, on the developer's computer after 2.0.3 was uninstalled, and the installed app
-  started. The step that carries `app\.env` over to `%APPDATA%\Tarjuman` was checked with a
-  small test installer. Whether the captions window stays above a full-screen call has not
-  been tried either.
+- Updating an installed 2.0.x in place, and uninstalling. The step that carries `app\.env`
+  over to `%APPDATA%\Tarjuman` was checked with a small test installer. Whether the captions
+  window stays above a full-screen call has not been tried either.
 - How the free tiers behave over a whole working day. The live model's concurrency limit
   is not published, and reports from autumn 2026 describe stalls; the sentence engine takes
   over in that case.
@@ -541,7 +597,9 @@ Started from the project, the desktop app uses the project's `.env` and `data` f
 positions) in that one folder: for tests and for a second copy. Set it with an npm script or
 a Node script, not `NAME=value command`, which does not work in every shell.
 
-`http://localhost:5173/?demo=1` shows the interface with sample data and no server.
+`http://localhost:5173/?demo=1` shows the interface with sample data and no server, and
+`?demo=1&state=room` a meeting in a room without the sample's errors (the screenshots in this
+file come from it).
 Configuration is described in [.env.example](.env.example); conventions for contributors
 in [AGENTS.md](AGENTS.md). A `Dockerfile` and `docker-compose.yml` are included for
 running the server elsewhere. An access token is then mandatory, browsers require HTTPS
