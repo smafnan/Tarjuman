@@ -4,6 +4,18 @@ What changed in each released version of Tarjuman. Versions follow
 [Semantic Versioning](https://semver.org/); the format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.2.3] - 2026-12-11
+
+### Fixed
+
+- A recognizer that understood an Urdu sentence (its German translation was right) wrote it
+  down as gibberish in Latin letters with "ð", "þ" and "ý", and 2.2.2 let it through because
+  Latin letters are allowed for the English mixed into Urdu. Latin letters that neither English
+  nor German uses now make such a transcript unusable: the other recognizer's text stands in
+  and the translation is kept, or the next recognizer is asked. Such text is not passed on as a
+  hint either. Because a name can carry such a letter ("René"), this never drops a sentence on
+  its own.
+
 ## [2.2.2] - 2026-12-11
 
 ### Fixed
@@ -82,6 +94,7 @@ The first public release.
   own language.
 - Live and sentence engines per side; Urdu, German and English in all six directions.
 
+[2.2.3]: https://github.com/smafnan/Tarjuman/compare/v2.2.2...v2.2.3
 [2.2.2]: https://github.com/smafnan/Tarjuman/compare/v2.2.1...v2.2.2
 [2.2.1]: https://github.com/smafnan/Tarjuman/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/smafnan/Tarjuman/releases/tag/v2.2.0
