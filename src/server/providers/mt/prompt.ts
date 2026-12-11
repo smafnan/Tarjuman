@@ -273,6 +273,13 @@ const SLIP_SCRIPTS: ReadonlyArray<readonly [string, RegExp]> = [
   ['Gurmukhi', /\p{Script=Gurmukhi}/u],
   ['Gujarati', /\p{Script=Gujarati}/u],
 ];
+/**
+ * A Latin letter that neither English nor German uses ("ð", "þ", "ý", "ó"). Urdu speakers mix
+ * English words and German names into Urdu, nothing else in Latin letters: a multimodal model
+ * that understood an Urdu sentence (and translated it correctly) once wrote it down as
+ * Icelandic-looking gibberish. Tested on NFC text, so a decomposed "ü" is one letter.
+ */
+const NEITHER_ENGLISH_NOR_GERMAN = /(?![A-Za-zÄÖÜäöüß])\p{Script=Latin}/u;
 const LETTER = /\p{L}/gu;
 const WORD = /[\p{L}\p{M}]+/gu;
 const WORD_OR_NUMBER = /[\p{L}\p{M}\p{N}]+/gu;
@@ -307,6 +314,18 @@ export function foreignScript(text: string, lang: LangCode): string | undefined 
     return SLIP_SCRIPTS.find(([, pattern]) => pattern.test(letter))?.[0] ?? 'another script';
   }
   return undefined;
+}
+
+/**
+ * For Urdu: whether `text` cannot have been written down right, judged by its letters alone:
+ * letters of another script (`foreignScript`), or Latin letters that neither English nor
+ * German uses. The second is a softer sign, because a name may carry such a letter ("René"),
+ * so it is used where another recognizer can stand in, never to drop a sentence. Always false
+ * for the other languages.
+ */
+export function wrongLetters(text: string, lang: LangCode): boolean {
+  if (LANGUAGES[lang].script !== 'Arab') return false;
+  return foreignScript(text, lang) !== undefined || NEITHER_ENGLISH_NOR_GERMAN.test(text.normalize('NFC'));
 }
 
 const SCRIPTS_BY_NAME: ReadonlyArray<readonly [string, RegExp]> = [
@@ -533,13 +552,14 @@ function isRomanUrdu(text: string): boolean {
  * Is `text` acceptable as a TRANSCRIPT of speech in `lang`? Much more lenient than for a
  * translation: people switch languages mid-sentence, and an Urdu speaker may say a whole
  * sentence in English. Only output that cannot be right is rejected: Urdu with letters of
- * another script (Devanagari when the recognizer slipped into Hindi, Bengali, ...) or spelled
- * out in Latin letters (a multimodal model does that for about one Urdu utterance in five
- * when left to itself), or a Latin-script language written in Arabic script.
+ * another script (Devanagari when the recognizer slipped into Hindi, Bengali, ...) or with
+ * Latin letters that neither English nor German uses (`wrongLetters`), Urdu spelled out in
+ * Latin letters (a multimodal model does that for about one Urdu utterance in five when left
+ * to itself), or a Latin-script language written in Arabic script.
  */
 export function plausibleTranscript(text: string, lang: LangCode): boolean {
   if (!/\p{L}/u.test(text)) return true;
-  if (LANGUAGES[lang].script === 'Arab') return !foreignScript(text, lang) && !isRomanUrdu(text);
+  if (LANGUAGES[lang].script === 'Arab') return !wrongLetters(text, lang) && !isRomanUrdu(text);
   return arabicScriptRatio(text) <= 0.5;
 }
 

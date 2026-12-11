@@ -15,6 +15,7 @@ import {
   parseInterpreterAnswer,
   plausibleTranscript,
   translationDefect,
+  wrongLetters,
 } from './prompt';
 
 const URDU = 'ہم اگلے ہفتے نیا ورژن جاری کریں گے۔';
@@ -276,6 +277,37 @@ describe('parseInterpreterAnswer', () => {
 /** Urdu ("Okay، کیا ہم کل صبح مل سکتے ہیں؟") in Bengali letters, as recognizers sometimes write it. */
 const URDU_IN_BENGALI = 'Okay, ক্যায়া হম কল সুবহ মিল সকতে হ্যাঁয়?';
 
+/** Urdu the model understood (and translated right) but wrote down as Icelandic-looking gibberish. */
+const URDU_AS_GIBBERISH = 'ہم ðað er gott veður í dag, þú veist það';
+
+describe('wrongLetters', () => {
+  it.each([
+    'Okay، کیا ہم کل صبح مل سکتے ہیں؟',
+    'آج کی meeting کچھ late شروع ہوئی لیکن agenda پورا ہو گیا',
+    'Next week Monday کو deployment ہے',
+    'We will release the new version next week.',
+    'Herr Müller اور Frau Weiß کل آئیں گے',
+    // The same umlaut, decomposed into u and a combining mark.
+    'Herr Müller کل آئیں گے',
+    'قیمت ۱۲۵۰ روپے ہے، ٹھیک ہے؟',
+  ])('passes Urdu with English words and German names: %s', (text) => {
+    expect(wrongLetters(text, 'ur')).toBe(false);
+  });
+
+  it('finds letters of another script, and Latin letters neither English nor German uses', () => {
+    expect(wrongLetters(URDU_AS_GIBBERISH, 'ur')).toBe(true);
+    expect(wrongLetters(URDU_IN_BENGALI, 'ur')).toBe(true);
+    // A soft sign: a name can carry such a letter, so it is only used where another recognizer can stand in.
+    expect(wrongLetters('René کل آئیں گے', 'ur')).toBe(true);
+  });
+
+  it('judges Urdu only', () => {
+    expect(wrongLetters(URDU_AS_GIBBERISH, 'de')).toBe(false);
+    expect(wrongLetters('Señor García kommt morgen.', 'de')).toBe(false);
+    expect(wrongLetters(URDU_IN_BENGALI, 'en')).toBe(false);
+  });
+});
+
 describe('lettersByScript', () => {
   it('counts letters per script, and nothing else', () => {
     // Bengali vowel signs are marks, not letters; the tatweel counts as Arabic.
@@ -337,6 +369,8 @@ describe('plausibleTranscript', () => {
   it('rejects output that cannot be a transcript of that language', () => {
     expect(plausibleTranscript('हम अगले हफ्ते मिलेंगे', 'ur')).toBe(false);
     expect(plausibleTranscript(URDU_IN_BENGALI, 'ur')).toBe(false);
+    expect(plausibleTranscript(URDU_AS_GIBBERISH, 'ur')).toBe(false);
+    expect(plausibleTranscript('Herr Müller اور Frau Weiß کل آئیں گے', 'ur')).toBe(true);
     expect(plausibleTranscript('ہم اگلے ہفتے ملیں گے', 'de')).toBe(false);
   });
 
@@ -394,6 +428,11 @@ describe('a second recognizer as a second opinion', () => {
     expect(answer).toEqual({ skip: false, transcript: URDU, translations: { en: ENGLISH, de: GERMAN } });
     // ... and for a transcript the model left out although it translated.
     expect(audio({ skip: false, transcript: '', en: ENGLISH, de: GERMAN }, URDU).transcript).toBe(URDU);
+  });
+
+  it('stands in for a transcript written as gibberish in Latin letters, keeping the translation', () => {
+    const answer = audio({ skip: false, transcript: URDU_AS_GIBBERISH, en: ENGLISH, de: GERMAN }, URDU);
+    expect(answer).toEqual({ skip: false, transcript: URDU, translations: { en: ENGLISH, de: GERMAN } });
   });
 
   it('stands in for a transcript in Bengali letters, and without one the answer is unusable', () => {

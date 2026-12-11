@@ -442,6 +442,9 @@ describe('judgeTranscript', () => {
       detail: 'wrong script (Bengali)',
     });
     expect(kept('ہم اگلے ہفتے ملیں گے', 'de')).toBe(false);
+    // Latin letters neither English nor German uses are only a soft sign (a name may carry
+    // one): the last filter does not drop the sentence for them.
+    expect(kept('ہم ðað er gott veður í dag, þú veist það', 'ur')).toBe(true);
     // Urdu with English mixed in, as people speak in a call, is what was said.
     expect(kept('آج کی meeting کچھ late شروع ہوئی لیکن agenda پورا ہو گیا', 'ur')).toBe(true);
     // Only Whisper is given the prompt, and Whisper reports confidence: without any signal
