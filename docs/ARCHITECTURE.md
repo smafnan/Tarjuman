@@ -342,7 +342,10 @@ Urdu. Urdu with a single letter of another script (Hindi's Devanagari, Bengali, 
 any other; `foreignScript`) is the wrong script everywhere: as the model's transcript, as a
 second opinion (which is then not given), as a translation into Urdu, and in
 `hallucination.ts`. Arabic script and Latin letters (the English mixed into Urdu) pass, and so
-do digits, punctuation and symbols; German and English keep their own rules. With an explicit
+do digits, punctuation and symbols; German and English keep their own rules. Latin letters that
+neither English nor German uses ("ð", "þ", "ý"; `wrongLetters`) are a softer sign, since a name
+may carry one: they make the model's transcript and a second opinion unusable, so that the
+other recognizer stands in, but never drop a sentence. With an explicit
 `STT_PROVIDERS` order nobody is asked for a second opinion. Measured:
 word errors for Urdu to German fell from 30.7 % to 17.2 % and for Urdu to English from
 20.0 % to 16.7 %; translations scored the same or better. A lower temperature made recognition

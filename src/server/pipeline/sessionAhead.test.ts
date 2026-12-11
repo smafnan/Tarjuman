@@ -287,6 +287,14 @@ describe('a second opinion for the recognizer that is tried first', () => {
     expect(h.by('first')[0]!.request.secondOpinion).toBeUndefined();
   });
 
+  it('is done without when the quick recognizer wrote Latin letters neither English nor German uses', async () => {
+    const h = harness({ source: 'ur', quick: () => ({ text: 'ہم ðað er gott veður í dag, þú veist það' }) });
+    h.whole('u1');
+    await h.session.idle();
+    expect(h.by('first')).toHaveLength(1);
+    expect(h.by('first')[0]!.request.secondOpinion).toBeUndefined();
+  });
+
   it('is done without when the quick recognizer wrote Urdu in the letters of another script', async () => {
     const h = harness({ source: 'ur', quick: () => ({ text: 'ক্যায়া হম কল সুবহ মিল সকতে হ্যাঁয়?' }) });
     h.whole('u1');
