@@ -404,19 +404,25 @@ function parseCaptureRequest(value: unknown): AppCaptureRequest | null {
   if (typeof target !== 'string' || target === '' || target.length > 260) return null;
   const output = outputOfTarget(target);
   if (output !== null) {
-    if (!printable(output)) return null;
-  } else if (target !== EVERYTHING && !/^[^\\/:*?"<>|]+$/.test(target)) {
+    if (!helperValue(output)) return null;
+  } else if (target !== EVERYTHING && (!/^[^\\/:*?"<>|]+$/.test(target) || !helperValue(target))) {
     return null;
   }
   if (volume !== null && (typeof volume !== 'number' || !Number.isFinite(volume))) return null;
   if (avoidOutput === undefined) return { target, volume };
-  if (typeof avoidOutput !== 'string' || avoidOutput.length > 260 || !printable(avoidOutput)) return null;
+  if (typeof avoidOutput !== 'string' || avoidOutput.length > 260 || !helperValue(avoidOutput)) return null;
   return { target, volume, avoidOutput };
 }
 
-/** A device name reaches the helper as one argument of its own: printable text only. */
-function printable(text: string): boolean {
-  return ![...text].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
+/**
+ * A name reaches the helper as one argument of its own: printable text only, and never one
+ * that starts with a dash, which the helper would read as one of its options.
+ */
+function helperValue(text: string): boolean {
+  return (
+    !text.startsWith('-') &&
+    ![...text].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
+  );
 }
 
 function connectPage(): void {

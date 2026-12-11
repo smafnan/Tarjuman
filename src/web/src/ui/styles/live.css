@@ -122,7 +122,13 @@
   padding-left: 16px;
   background: var(--surface-3);
   color: var(--text);
-  outline: none;
+}
+
+/* The tint alone is too faint to find the keyboard's place by: the ring of every other
+   control, drawn inside the item so the list's edge does not clip it. */
+.langmenu__item:focus-visible {
+  outline: 1px solid var(--focus, var(--accent));
+  outline-offset: -2px;
 }
 
 .langmenu__item.is-current {

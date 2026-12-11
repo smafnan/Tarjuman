@@ -5,6 +5,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useId,
   useRef,
   useState,
   type CSSProperties,
@@ -231,6 +232,8 @@ const Entry = memo(function Entry({ entry, columns, armed }: EntryProps) {
           )}
           style={translation.style}
           dir="ltr"
+          // The log is a live region: the figures would be read out after every sentence.
+          aria-hidden="true"
           title={tookTitle(entry, entry.textMs)}
         >
           {formatSeconds(entry.textMs)}
@@ -281,6 +284,7 @@ function ExportMenu() {
   const wrap = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
   useDismissable(open, wrap, close);
+  const listId = useId();
   const choose = (format: TranscriptExportFormat) => () => {
     setOpen(false);
     controller().exportTranscript(format);
@@ -290,21 +294,21 @@ function ExportMenu() {
       <button
         type="button"
         className="button button--quiet button--small"
-        aria-haspopup="menu"
         aria-expanded={open}
+        aria-controls={listId}
         onClick={() => setOpen((v) => !v)}
       >
         <Download size={14} aria-hidden="true" /> Export
       </button>
       {open ? (
-        <div className="menu__list" role="menu">
-          <button type="button" role="menuitem" onClick={choose('markdown')}>
+        <div className="menu__list" id={listId}>
+          <button type="button" onClick={choose('markdown')}>
             Markdown
           </button>
-          <button type="button" role="menuitem" onClick={choose('text')}>
+          <button type="button" onClick={choose('text')}>
             Plain text
           </button>
-          <button type="button" role="menuitem" onClick={choose('json')}>
+          <button type="button" onClick={choose('json')}>
             JSON
           </button>
         </div>

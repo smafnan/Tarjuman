@@ -283,5 +283,12 @@ apps must speak the same room protocol. When they do not, the hub refuses the ap
 On hearing a colleague twice: this is the part of rooms that has been tested least (see
 [ROADMAP.md](ROADMAP.md)). It depends on timing: the apps must know that a colleague is
 heard in the call before the call's sound of the sentence arrives. A sentence that slips
-through is caught by comparing it with what the room passed on in the last 30 seconds, and
-is then shown nowhere. If you still hear someone twice, note what happened and report it.
+through is caught by comparing it with what the room passed on in the last 30 seconds, but
+only when it was spoken while a colleague was heard in the call; it is then shown nowhere.
+Someone who repeats a colleague's words afterwards is kept. If you still hear someone twice,
+note what happened and report it.
+
+The hub notices a member that went away without closing its connection (a laptop that went to
+sleep, a network that dropped) within about 30 seconds, and takes it out of the room. A member
+counts as heard in the call for at most two minutes at a time, so one app that stopped
+answering cannot keep the others from listening to the call.

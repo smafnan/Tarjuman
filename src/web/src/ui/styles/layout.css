@@ -379,6 +379,12 @@
   background: var(--surface-3);
 }
 
+/* Inset, so the ring is not cut off by the list's own edge. */
+.menu__list button:focus-visible {
+  outline: 1px solid var(--focus, var(--accent));
+  outline-offset: -2px;
+}
+
 /* ------------------------------------------------------------------ banners */
 
 .banners {

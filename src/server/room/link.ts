@@ -66,10 +66,21 @@ export interface RoomJoin {
 
 /** How long a member's sentence is remembered for telling a repeat: the call's sound trails the text by seconds. */
 const REPEAT_MEMORY_MS = 30_000;
+/** Enough for the sentences of a busy room within REPEAT_MEMORY_MS; a flood is cut off here. */
+const REPEAT_MEMORY_ENTRIES = 200;
+/**
+ * Speech that began this long after a colleague stopped being heard in the call is someone
+ * else's: the call delivers the end of the colleague's voice within a second or so. A guest
+ * who reads a colleague's sentence back ("Das Angebot gilt bis Freitag, ja") is then kept.
+ */
+const AUDIBLE_TAIL_MS = 2_000;
+/** The call's sound of a colleague can arrive a little before the hub says they are heard. */
+const AUDIBLE_LEAD_MS = 1_000;
 const RETRY_MS = [2_000, 4_000, 8_000, 15_000, 30_000];
 
 /** This computer, and the address ranges of office and home networks. */
-const PRIVATE_ADDRESS = /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
+/** Only a whole address counts: "10.example.com" is a name on the internet. */
+const PRIVATE_ADDRESS = /^(127\.\d{1,3}|10\.\d{1,3}|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}$/;
 
 /**
  * True for a computer of the office network: a name without a dot ("office-pc"), this
@@ -117,6 +128,8 @@ export class RoomLink {
   private retry: unknown = null;
   private attempts = 0;
   private readonly heard: { text: string; at: number }[] = [];
+  /** When another member was heard in the call: from, and to (null while they still are). */
+  private readonly colleagueHeard: { from: number; to: number | null }[] = [];
   private closed = false;
 
   constructor(
@@ -181,11 +194,39 @@ export class RoomLink {
     if (this.joined) this.send({ type: 'said', ...saying });
   }
 
-  /** True when `text`, heard in the call's sound, is a sentence a member's app already sent as text. */
-  repeats(text: string): boolean {
+  /**
+   * True when `text`, heard in the call's sound between `from` and `to`, is a sentence a
+   * member's app already sent as text. Only speech that overlaps the time a colleague was heard
+   * in the call can be that: what someone says afterwards is theirs, even in the same words.
+   */
+  repeats(text: string, from: number, to: number): boolean {
+    this.forget();
+    const overlaps = this.colleagueHeard.some(
+      (span) =>
+        from <= (span.to ?? Number.POSITIVE_INFINITY) + AUDIBLE_TAIL_MS && to >= span.from - AUDIBLE_LEAD_MS,
+    );
+    return overlaps && this.heard.some((known) => sameSaying(text, known.text));
+  }
+
+  private forget(): void {
     const since = this.now() - REPEAT_MEMORY_MS;
     while (this.heard.length > 0 && (this.heard[0]?.at ?? 0) < since) this.heard.shift();
-    return this.heard.some((known) => sameSaying(text, known.text));
+    while (this.heard.length > REPEAT_MEMORY_ENTRIES) this.heard.shift();
+    while (
+      this.colleagueHeard.length > 1 &&
+      (this.colleagueHeard[0]?.to ?? Number.POSITIVE_INFINITY) < since
+    ) {
+      this.colleagueHeard.shift();
+    }
+  }
+
+  /** Notes when another member starts and stops being heard in the call. */
+  private noteHeard(members: RoomMember[], you: string | null): void {
+    const heard = members.some((member) => member.id !== you && member.audible);
+    const last = this.colleagueHeard[this.colleagueHeard.length - 1];
+    if (heard && (last === undefined || last.to !== null))
+      this.colleagueHeard.push({ from: this.now(), to: null });
+    else if (!heard && last !== undefined && last.to === null) last.to = this.now();
   }
 
   close(): void {
@@ -242,11 +283,14 @@ export class RoomLink {
       case 'welcome':
         this.attempts = 0;
         this.set({ state: 'joined', code: wanted.code, you: message.you, members: message.members });
+        this.noteHeard(message.members, message.you);
         // What the hub does not know yet of this member.
         if (this.presence.active || this.presence.audible) this.send({ type: 'presence', ...this.presence });
         return;
       case 'members':
-        if (this.joined) this.set({ ...this.status, members: message.members });
+        if (!this.joined) return;
+        this.set({ ...this.status, members: message.members });
+        this.noteHeard(message.members, this.status.you);
         return;
       case 'said': {
         if (!this.joined || message.from === this.status.you) return;
@@ -255,6 +299,8 @@ export class RoomLink {
         for (const translation of Object.values(message.saying.translations)) {
           this.heard.push({ text: translation, at });
         }
+        // Kept short here, not only when the call's sound asks: a quiet call asks nothing.
+        this.forget();
         this.options.onSaid(message.from, message.name, message.saying);
         return;
       }
@@ -287,5 +333,6 @@ export class RoomLink {
     this.socket = null;
     socket?.close();
     this.heard.length = 0;
+    this.colleagueHeard.length = 0;
   }
 }

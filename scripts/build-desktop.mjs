@@ -69,14 +69,18 @@ function compileHelper() {
   }
   const work = mkdtempSync(path.join(os.tmpdir(), 'tarjuman-helper-'));
   try {
-    const version = `${PKG.version}.0`;
+    // A version resource has four numbers and no pre-release suffix.
+    const version = `${PKG.version.replace(/-.*$/, '')}.0`;
     const assemblyInfo = path.join(work, 'AssemblyInfo.cs');
     writeFileSync(
       assemblyInfo,
       [
         'using System.Reflection;',
         '[assembly: AssemblyTitle("Tarjuman audio helper")]',
+        '[assembly: AssemblyDescription("Tarjuman audio helper")]',
         '[assembly: AssemblyProduct("Tarjuman")]',
+        '[assembly: AssemblyCompany("Tarjuman contributors")]',
+        '[assembly: AssemblyCopyright("Copyright (c) 2026 Tarjuman contributors")]',
         `[assembly: AssemblyVersion("${version}")]`,
         `[assembly: AssemblyFileVersion("${version}")]`,
         '',

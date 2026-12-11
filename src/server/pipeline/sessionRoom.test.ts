@@ -344,6 +344,16 @@ describe('text that comes from the room', () => {
     expect(h.ttsRequests[0]).toMatchObject({ lang: 'ur', text: given });
   });
 
+  it('translates itself when the given translation fails the check every translation passes', async () => {
+    const h = harness(noCaptions);
+    // "Urdu" that is the German sentence again: another computer's app sent something wrong.
+    h.session.submitText('r1', 'incoming', colleague, { lang: 'de', translations: { ur: colleague } });
+    await h.session.idle();
+    expect(h.mtRequests).toHaveLength(1);
+    expect(h.ttsRequests[0]).toMatchObject({ lang: 'ur', text: SENTENCE.ur });
+    expect(h.of('utterance.translation')[0]?.provider).toBe('mt');
+  });
+
   it('asks the translator when the given translations do not contain the target language', async () => {
     const h = harness(noCaptions);
     h.session.submitText('r1', 'incoming', colleague, { lang: 'de', translations: { en: 'English only.' } });
@@ -426,10 +436,20 @@ describe('the same sentence twice', () => {
       name: 'Anna',
       saying: { id: 's1', lang: 'de', text, translations: {}, callLang: 'en' },
     });
+  /** Anna's app speaks for her in the call, or no longer. */
+  const annaHeard = (audible: boolean) =>
+    JSON.stringify({
+      type: 'members',
+      members: [
+        { id: 'me', name: 'Bilal', speaks: 'ur', active: true, audible: false },
+        { id: 'anna', name: 'Anna', speaks: 'de', active: true, audible },
+      ],
+    });
 
   it('drops a recognised incoming sentence that a room member sent as text, and keeps it after leaving', async () => {
     const h = harness();
     h.join();
+    h.hub().events.onMessage(annaHeard(true));
     h.hub().events.onMessage(said(SENTENCE.de));
 
     h.audio('a1', 'incoming');
@@ -447,9 +467,20 @@ describe('the same sentence twice', () => {
     expect(h.of('utterance.done').map((done) => done.id)).toEqual(['a2']);
   });
 
+  it('keeps the same words when no colleague was heard in the call while they were spoken', async () => {
+    const h = harness();
+    h.join();
+    h.hub().events.onMessage(said(SENTENCE.de));
+    h.audio('a1', 'incoming');
+    await h.session.idle();
+    expect(h.of('utterance.dropped')).toEqual([]);
+    expect(h.of('utterance.done').map((done) => done.id)).toEqual(['a1']);
+  });
+
   it('keeps a sentence that is not what the room said', async () => {
     const h = harness();
     h.join();
+    h.hub().events.onMessage(annaHeard(true));
     h.hub().events.onMessage(said('Der Termin wurde auf Montag verschoben, bitte alle kommen.'));
     h.audio('a1', 'incoming');
     await h.session.idle();

@@ -61,19 +61,27 @@ interface Client {
 const apps: FastifyInstance[] = [];
 const sockets: WebSocket[] = [];
 
-async function start() {
-  const { app, hub } = await buildHub({ port: 0, host: '127.0.0.1', token: TOKEN, logLevel: 'silent' });
+async function start(heartbeatMs?: number) {
+  const { app, hub } = await buildHub(
+    { port: 0, host: '127.0.0.1', token: TOKEN, logLevel: 'silent' },
+    heartbeatMs === undefined ? {} : { heartbeatMs },
+  );
   await app.listen({ host: '127.0.0.1', port: 0 });
   apps.push(app);
   const { port } = app.server.address() as AddressInfo;
   return { app, hub, port, http: `http://127.0.0.1:${port}`, ws: `ws://127.0.0.1:${port}/room` };
 }
 
-function connect(url: string, options: { token?: string | null; origin?: string } = {}): Client {
+function connect(
+  url: string,
+  options: { token?: string | null; origin?: string; answersPings?: boolean } = {},
+): Client {
   const token = options.token === undefined ? TOKEN : options.token;
   const ws = new WebSocket(url, {
     headers: token ? { authorization: `Bearer ${token}` } : undefined,
     origin: options.origin,
+    // A computer that went to sleep: its connection is open, and nothing answers.
+    autoPong: options.answersPings ?? true,
   });
   sockets.push(ws);
   const client: Client = {
@@ -99,6 +107,18 @@ afterEach(async () => {
 });
 
 describe('the hub as a server', () => {
+  it('drops a member that no longer answers, and keeps one that does', async () => {
+    const hub = await start(40);
+    const asleep = connect(`${hub.ws}?code=weekly`, { answersPings: false });
+    const awake = connect(`${hub.ws}?code=weekly`);
+    await waitFor(() => hub.hub.stats.members === 2, 'both members to be in the room');
+    await waitFor(() => asleep.closed, 'the silent member to be dropped');
+    // Several heartbeats later the one that answers is still there.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(awake.closed).toBe(false);
+    expect(hub.hub.stats).toEqual({ rooms: 1, members: 1 });
+  });
+
   it('answers /api/health with its counts', async () => {
     const hub = await start();
     const response = await fetch(`${hub.http}/api/health`);

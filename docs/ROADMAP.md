@@ -13,7 +13,8 @@ The measurements are read-aloud recordings, six per direction. What they cannot 
 - One full call per calling app and operating system in use, following
   [CALL-APPS.md](CALL-APPS.md) and [TEAMS-SETUP.md](TEAMS-SETUP.md). Nobody has yet tried a
   real call in each app. That includes the desktop app listening to the Teams desktop app:
-  it has been tested with the sound of other programs, not yet in a real Teams call.
+  listening on a named output ("What plays on" that output) has worked in real Teams calls;
+  only "Automatic", which finds that output by itself, has not been tried in one yet.
 - Run `npm run bench` on your own voices (20 Urdu sentences, several with English terms, and
   20 German ones) to confirm the default recognizer order for you.
 - Watch the live engine over a working day. Its concurrency limit on the free tier is not

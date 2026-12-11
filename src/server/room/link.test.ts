@@ -96,6 +96,7 @@ function setup(
     advance: (ms: number) => {
       time += ms;
     },
+    now: () => time,
     joined: (server = 'hub.example.com') => {
       link.join({ code: 'weekly', name: 'Bilal', server });
       welcome();
@@ -267,35 +268,92 @@ describe('RoomLink: saying and hearing', () => {
     ]);
   });
 
+  /** Anna is heard in the call (her app speaks for her), or no longer. */
+  const annaHeard = (t: ReturnType<typeof setup>, audible: boolean) =>
+    t.deliver({
+      type: 'members',
+      members: [
+        { id: 'me', name: 'Bilal', speaks: 'ur', active: true, audible: false },
+        { id: 'anna', name: 'Anna', speaks: 'de', active: true, audible },
+      ],
+    });
+  /** Two seconds of the call's sound that end now. */
+  const spokenNow = (t: ReturnType<typeof setup>, text: string) =>
+    t.link.repeats(text, t.now() - 2_000, t.now());
+
   it('passes what another member said on, and recognises it and its translations as repeats', () => {
     const t = setup();
     t.joined();
-    expect(t.link.repeats(GERMAN)).toBe(false);
+    annaHeard(t, true);
+    expect(spokenNow(t, GERMAN)).toBe(false);
     t.deliver(fromAnna());
     expect(t.said).toEqual([{ from: 'anna', name: 'Anna', saying: saying() }]);
-    expect(t.link.repeats(GERMAN)).toBe(true);
-    expect(t.link.repeats('wir veröffentlichen nächste woche')).toBe(true);
-    expect(t.link.repeats(ENGLISH)).toBe(true);
-    expect(t.link.repeats('Der Termin wurde auf Montag verschoben.')).toBe(false);
+    expect(spokenNow(t, GERMAN)).toBe(true);
+    expect(spokenNow(t, 'wir veröffentlichen nächste woche')).toBe(true);
+    expect(spokenNow(t, ENGLISH)).toBe(true);
+    expect(spokenNow(t, 'Der Termin wurde auf Montag verschoben.')).toBe(false);
+  });
+
+  it('keeps the same words when nobody of the room was heard in the call', () => {
+    const t = setup();
+    t.joined();
+    t.deliver(fromAnna());
+    expect(spokenNow(t, GERMAN)).toBe(false);
+  });
+
+  it('keeps a guest reading a colleague back once the colleague is no longer heard', () => {
+    const t = setup();
+    t.joined();
+    annaHeard(t, true);
+    t.deliver(fromAnna());
+    t.advance(3_000);
+    annaHeard(t, false);
+    // The call's sound of Anna's sentence, ending just after she stopped being heard.
+    t.advance(1_500);
+    expect(spokenNow(t, GERMAN)).toBe(true);
+    // A guest repeats it, starting 3 s after Anna's voice ended.
+    t.advance(4_000);
+    expect(t.link.repeats(GERMAN, t.now() - 1_000, t.now())).toBe(false);
   });
 
   it('forgets a sentence after 30 seconds', () => {
     const t = setup();
     t.joined();
+    annaHeard(t, true);
     t.deliver(fromAnna());
     t.advance(29_000);
-    expect(t.link.repeats(GERMAN)).toBe(true);
+    expect(spokenNow(t, GERMAN)).toBe(true);
     t.advance(2_000);
-    expect(t.link.repeats(GERMAN)).toBe(false);
-    expect(t.link.repeats(ENGLISH)).toBe(false);
+    expect(spokenNow(t, GERMAN)).toBe(false);
+    expect(spokenNow(t, ENGLISH)).toBe(false);
+  });
+
+  it('remembers a bounded number of sentences, also in a call it does not listen to', () => {
+    const t = setup();
+    t.joined();
+    annaHeard(t, true);
+    t.deliver(fromAnna());
+    for (let index = 0; index < 220; index++) {
+      t.deliver(
+        fromAnna({
+          id: `s${index + 2}`,
+          text: `Satz Nummer ${index} über etwas ganz anderes`,
+          translations: {},
+        }),
+      );
+    }
+    // 221 sentences and a translation: more than are kept, so the oldest are gone.
+    expect(spokenNow(t, GERMAN)).toBe(false);
+    expect(spokenNow(t, 'Satz Nummer 219 über etwas ganz anderes')).toBe(true);
   });
 
   it('ignores a sentence from its own member id', () => {
     const t = setup();
     t.joined();
+    annaHeard(t, true);
     t.deliver(fromAnna({}, 'me'));
     expect(t.said).toEqual([]);
-    expect(t.link.repeats(GERMAN)).toBe(false);
+    expect(spokenNow(t, GERMAN)).toBe(false);
   });
 
   it('ignores a sentence that arrives before it has joined', () => {
@@ -309,9 +367,10 @@ describe('RoomLink: saying and hearing', () => {
   it('forgets what it heard when the room is left', () => {
     const t = setup();
     t.joined();
+    annaHeard(t, true);
     t.deliver(fromAnna());
     t.link.leave();
-    expect(t.link.repeats(GERMAN)).toBe(false);
+    expect(spokenNow(t, GERMAN)).toBe(false);
   });
 });
 
@@ -452,6 +511,14 @@ describe('roomUrl', () => {
   it('reaches a public address typed without a scheme securely', () => {
     expect(roomUrl('8.8.8.8:8790', 'weekly')).toBe('wss://8.8.8.8:8790/room?code=weekly');
     expect(roomUrl('172.32.0.1', 'weekly')).toBe('wss://172.32.0.1/room?code=weekly');
+  });
+
+  it('treats a name that only starts like a private address as a name on the internet', () => {
+    expect(roomUrl('10.example.com', 'weekly')).toBe('wss://10.example.com/room?code=weekly');
+    expect(roomUrl('127.0.0.1.example.com', 'weekly')).toBe('wss://127.0.0.1.example.com/room?code=weekly');
+    expect(roomUrl('192.168.1.example.com:8790', 'weekly')).toBe(
+      'wss://192.168.1.example.com:8790/room?code=weekly',
+    );
   });
 
   it('keeps a path and drops the slash at its end', () => {

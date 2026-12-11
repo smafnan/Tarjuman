@@ -11,9 +11,9 @@ All six directions between Urdu, German and English work, and it works next to a
 app: Microsoft Teams, Zoom, Google Meet, Webex, Slack, Discord, WhatsApp or another. It runs
 on free tiers; nothing to pay for a proof of concept.
 
-**[Download for Windows](../../releases/latest)** · [Quick start](#quick-start) ·
-[A whole office in one meeting](#a-whole-office-in-one-meeting) · [How it works](#how-it-works) ·
-[Troubleshooting](#troubleshooting)
+**[Download for Windows](../../releases/latest)** · [Installation guide](docs/INSTALL.md) ·
+[Quick start](#quick-start) · [A whole office in one meeting](#a-whole-office-in-one-meeting) ·
+[How it works](#how-it-works) · [Troubleshooting](#troubleshooting)
 
 ![Tarjuman during a meeting: each sentence in German, English and Urdu, with the colleagues from the room shown by name](docs/images/interface.png)
 
@@ -80,6 +80,10 @@ It is one file that holds everything: no Node.js, no browser and no administrato
 needed. Each release lists the file's SHA-256 checksum. You can also build the file from this
 repository with `npm run package` (see [Windows installer](#windows-installer)); it is then
 in `release\`.
+
+**Step by step, for anyone installing it for the first time:** [docs/INSTALL.md](docs/INSTALL.md)
+covers everything Tarjuman needs: the setup, the VB-CABLE virtual cable (installed by the setup,
+or by hand), the free keys, the Teams settings and joining a room with colleagues.
 
 Run it and start Tarjuman from the Start menu or the desktop. It opens in its own window.
 There is no address to open and no server to start; the server runs inside the app. It
@@ -213,7 +217,7 @@ starts the server and opens the browser.
 
 Settings can go in a file named `.env` (see [.env.example](.env.example)); you do not need
 one to start. To create it, run `Copy-Item .env.example .env` in PowerShell (`cp .env.example .env`
-on macOS and Linux). Keys can also simply be pasted in the app, as in step 1.
+on macOS and Linux). Keys can also simply be pasted in the app, as in the first step below.
 
 1. **Add a free key.** Settings → API keys. Paste a [Groq key](https://console.groq.com/keys)
    and a [Google AI Studio key](https://aistudio.google.com/apikey). Neither needs a credit
@@ -257,7 +261,9 @@ translation from the original. Colleagues appear by name in the conversation and
 floating captions.
 
 While a colleague from the room is heard in the call, the other apps do not listen to the
-call's sound, and a comparison of text drops what slips through. A sentence in your own
+call's sound, and a comparison of text drops what slips through while they are heard (someone
+who repeats their words afterwards is kept). The hub drops a member whose computer stopped
+answering within about 30 seconds. A sentence in your own
 language is not translated; your app speaks it only when the call does not carry the
 speaker's own voice. If you follow the call in its own language, your app also leaves a
 colleague's sentence to the call when the call already hears it in that language. Sentences
@@ -556,6 +562,10 @@ Not verified:
 - A real meeting of several people in a room, with Teams. The way the apps avoid hearing a
   colleague twice has only been tried with two app instances on one computer, and with one
   app and a scripted member through a hub (above).
+- The setup's own installation of VB-CABLE, from download to restart. Checked by hand: the
+  download address answers, the package's checksum is the one the setup expects, and its
+  `VBCABLE_Setup_x64.exe` carries a valid signature of VB-Audio's author. Every computer it
+  has run on so far had a cable already, and then the setup does not offer it.
 - A real call in each calling app with a virtual cable on your operating system. The
   measurements above are read-aloud recordings, not a conversation.
 - Listening to the Teams desktop app through its own output in a real Teams call. Measured
@@ -613,24 +623,33 @@ npm run package      # release/Tarjuman-Setup-<version>.exe
 ```
 
 It needs Windows on an x64 processor, Node.js 22.13 or newer,
-[Inno Setup 6](https://jrsoftware.org/isinfo.php)
+[Inno Setup 6.3 or newer](https://jrsoftware.org/isinfo.php)
 (`winget install --id JRSoftware.InnoSetup -e --scope user`, or set `ISCC` to the path of
 `ISCC.exe`) and the Playwright browser, which draws the icon (`npx playwright install
 chromium`). No separate Node runtime is bundled: the installer holds Electron, which runs
 Tarjuman's own server too.
 
-The script builds the app, stages it in the temporary folder (outside the repository, so the
-packaged app cannot load a package from the repository's `node_modules` by accident), and
-refuses to go on when a staged file is a settings or key file or contains one of this
-computer's keys. It packs the app with Electron into one archive, locks the executable
-against being started as plain Node or with debugging switches, starts the packaged app once
-with offline fakes to see that it answers with its page, and only then compiles the installer
-with [packaging/tarjuman.iss](packaging/tarjuman.iss). `--stage-only` stops after staging;
+A release is built from a commit: the script refuses to start while a file has uncommitted
+changes (`--allow-dirty` builds anyway, for a test build that is not released), and it checks
+that the installed Electron is the one `package.json` pins. It builds the app, stages it in the
+temporary folder (outside the repository, so the packaged app cannot load a package from the
+repository's `node_modules` by accident), and refuses to go on when a staged file is a settings
+or key file or contains one of this computer's keys (those of the project and of the installed
+desktop app). It packs the app with Electron into one archive, writes `THIRD-PARTY-NOTICES.txt`
+(the licence of every package, font and model it ships; texts that a package lacks are in
+[packaging/notices](packaging/notices)) and `LICENSE.Tarjuman.txt` next to `Tarjuman.exe`, locks
+the executable against being started as plain Node or with debugging switches, starts the
+packaged app once with offline fakes to see that it answers with its page, and only then
+compiles the installer with [packaging/tarjuman.iss](packaging/tarjuman.iss). At the end it
+prints the installer's SHA-256 for the release notes. `--stage-only` stops after staging;
 `--skip-build` uses the current `dist/`.
 
-The installer script also offers VB-CABLE when none is installed (it downloads the driver
-from VB-Audio, never in a silent installation), stops a running Tarjuman before an update
-or an uninstall, and asks at the end of an uninstall whether to remove keys and settings.
+The setup shows the licence, fills in the version information and the publisher's links under
+Installed apps, and does not run twice at once. It offers VB-CABLE when none is installed: it
+downloads VB-Audio's package, accepts it only when its SHA-256 is the one written in the script
+(it runs with administrator rights), and never does so in a silent installation. It stops a
+running Tarjuman before an update or an uninstall, and asks at the end of an uninstall whether
+to remove keys and settings. Changes per version are in [CHANGELOG.md](CHANGELOG.md).
 How the app is built: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-desktop-app-on-windows).
 
 ### Docker

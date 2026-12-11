@@ -36,6 +36,7 @@ import type {
   TranslationJob,
   TtsProvider,
 } from '../providers/types';
+import { translationDefect } from '../providers/mt/prompt';
 import { RoomLink, type RoomConnector, type RoomJoin } from '../room/link';
 import { judgeTranscript } from './hallucination';
 import { LiveChannel, type LiveTimers } from './liveChannel';
@@ -778,8 +779,12 @@ export class InterpreterSession {
       // The filter may have removed a recognizer artefact from an otherwise real sentence.
       const text = verdict.text ?? heard;
       // A colleague in the room: their app has sent this sentence as text already, and it was
-      // interpreted from that. This is the same sentence again, as the call's sound.
-      if (channel === 'incoming' && this.room?.repeats(text)) {
+      // interpreted from that. This is the same sentence again, as the call's sound, when it
+      // was spoken while the colleague was heard in the call.
+      if (
+        channel === 'incoming' &&
+        this.room?.repeats(text, utterance.receivedAt - (audioMs ?? 0), utterance.receivedAt)
+      ) {
         this.finish(utterance);
         this.emitDropped(id, channel, 'duplicate');
         return;
@@ -859,17 +864,19 @@ export class InterpreterSession {
     const inTarget = job.sourceLang === target;
     const first = job.targetLangs[0];
     const precomputed = fromRecognizer?.translations;
+    // Made by the speaker's own app from the original: the same words for everyone in the
+    // room, and no second request. They come from another computer, so they pass the check
+    // every translator's answer passes; one that fails is translated here instead.
+    const given: Partial<Record<LangCode, string>> = {};
+    for (const lang of job.targetLangs) {
+      const offered = utterance.given?.[lang];
+      if (offered && !translationDefect(offered, lang, { text, lang: job.sourceLang })) given[lang] = offered;
+    }
     if (first === undefined) {
       translations = {};
       provider = 'none';
-    } else if (utterance.given?.[first]) {
-      // Made by the speaker's own app from the original: the same words for everyone in the
-      // room, and no second request. Only the languages wanted here are kept.
-      translations = {};
-      for (const lang of job.targetLangs) {
-        const text = utterance.given[lang];
-        if (text) translations[lang] = text;
-      }
+    } else if (given[first]) {
+      translations = given;
       provider = 'room';
     } else if (fromRecognizer && precomputed?.[inTarget ? first : target]) {
       // The recognizer was a multimodal model that already translated in the same call. A

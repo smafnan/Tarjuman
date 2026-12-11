@@ -429,9 +429,9 @@ running words were on screen.
 - Behind a reverse proxy the Host header no longer identifies the site, so `PUBLIC_ORIGIN`
   names the one origin requests may come from.
 
-## The desktop app on Windows (`src/desktop/`, `packaging/`)
+## The desktop app on Windows
 
-The page is the same one a browser shows. The desktop app (Electron) wraps it in a window of
+The code is in `src/desktop/` and `packaging/`. The page is the same one a browser shows. The desktop app (Electron) wraps it in a window of
 its own, runs the server for it, and adds what a browser page cannot do: listen to the sound
 of one program. Nothing in the page depends on it (see "The bridge").
 
@@ -627,7 +627,9 @@ and the single-instance lock takes the place of asking `/api/health` whether Tar
 runs. The flags `--open` and `--exit-when-idle` of `src/server/index.ts`, and
 `start-tarjuman.cmd` (`scripts/launch.mjs`), remain for the browser version.
 
-## Rooms (`src/shared/room.ts`, `src/server/room/`)
+## Rooms
+
+The code is in `src/shared/room.ts` and `src/server/room/`.
 
 ### Why
 
@@ -649,10 +651,15 @@ original, whatever each person chose.
   to the pipeline as text. It never talks to the hub.
 - **The app's own server** (`room/link.ts`, one `RoomLink` per session) is the room member.
   It keeps the connection to the hub, retries while the person wants to be in the room (after
-  2, 4, 8, 15, then every 30 seconds), and remembers the sentences it received for 30 seconds.
+  2, 4, 8, 15, then every 30 seconds), remembers the sentences it received for 30 seconds (at
+  most 200, trimmed with every new one), and notes when other members were heard in the call.
 - **The hub** (`room/hub.ts`, `room/hubServer.ts`, started by `src/server/hub.ts`) holds rooms
   and members and passes messages between members of one room. It has no providers and no
   keys. It does not look at audio and keeps no sentence longer than it takes to send it on.
+  It pings every member every 15 seconds and drops one that did not answer the last ping: a
+  laptop that went to sleep closes nothing. A member counts as heard in the call for at most
+  2 minutes (`AUDIBLE_MAX_MS`) without saying so again, so that one app that stopped answering
+  in the middle of a sentence cannot keep every other app from listening to the call.
 
 ### The two protocols
 
@@ -705,9 +712,14 @@ recognise and translate it a second time. Two measures:
   they have stopped. A member is audible only while `active`; the hub enforces that.
 - **`sameSaying`.** What the recognizer still writes down from the incoming channel is compared
   with the sentences and translations received in the last 30 seconds
-  (`RoomLink.repeats`). If at least 70 % of its words appear there, and it has at least three
-  words, it is dropped with the reason `duplicate`, and shown nowhere. Short remarks such as
-  "Ja." never count as a repeat.
+  (`RoomLink.repeats`), but only when its audio overlaps the time another member was heard in
+  the call (from 1 s before the hub said so to 2 s after it said they stopped). If at least
+  70 % of its words appear there, and it has at least three words, it is dropped with the
+  reason `duplicate`, and shown nowhere. Short remarks such as "Ja." never count as a repeat,
+  and a guest who reads a colleague's sentence back after the colleague stopped is kept.
+- **The colleague's translations are checked.** Those a colleague's app sends with a sentence
+  are used only when they pass `translationDefect`, the check every translator's answer
+  passes; otherwise the listener's app translates the sentence itself.
 
 Both depend on timing, between the presence message, the sentence and the sound of the call.
 They have been tested with two app instances on one computer and typed text, not in a real

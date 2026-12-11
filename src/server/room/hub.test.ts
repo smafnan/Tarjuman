@@ -7,7 +7,7 @@ import {
   type RoomSaying,
   type RoomServerMessage,
 } from '../../shared/room';
-import { RoomHub, type HubConnection, type HubHandlers } from './hub';
+import { AUDIBLE_MAX_MS, RoomHub, type HubConnection, type HubHandlers } from './hub';
 
 class FakeConnection implements HubConnection {
   readonly raw: string[] = [];
@@ -187,6 +187,43 @@ describe('RoomHub: presence', () => {
     anna.presence(true, true);
     const count = anna.connection.raw.length;
     anna.presence(true, true);
+    expect(anna.connection.raw.length).toBe(count);
+  });
+
+  it('ends "heard in the call" after AUDIBLE_MAX_MS, so one silent member cannot keep the others deaf', () => {
+    let time = 1_000;
+    const hub = new RoomHub(() => time);
+    const anna = active(hub, 'Anna');
+    const bob = active(hub, 'Bob');
+    anna.presence(true, true);
+    time += AUDIBLE_MAX_MS;
+    hub.expire();
+    expect(bob.connection.lastMembers.find((member) => member.name === 'Anna')).toMatchObject({
+      audible: true,
+    });
+    time += 1;
+    hub.expire();
+    expect(bob.connection.lastMembers.find((member) => member.name === 'Anna')).toMatchObject({
+      active: true,
+      audible: false,
+    });
+    // Heard again with her next sentence.
+    anna.presence(true, false);
+    anna.presence(true, true);
+    expect(bob.connection.lastMembers.find((member) => member.name === 'Anna')).toMatchObject({
+      audible: true,
+    });
+  });
+
+  it('announces nothing when nobody was heard for too long', () => {
+    let time = 1_000;
+    const hub = new RoomHub(() => time);
+    const anna = peer(hub);
+    anna.hello('Anna');
+    anna.presence(true, false);
+    const count = anna.connection.raw.length;
+    time += AUDIBLE_MAX_MS * 2;
+    hub.expire();
     expect(anna.connection.raw.length).toBe(count);
   });
 });

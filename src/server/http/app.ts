@@ -38,7 +38,9 @@ const CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data:",
   "font-src 'self'",
-  "connect-src 'self' ws: wss:",
+  // 'self' covers the page's own WebSocket (ws:/wss: to the same host, CSP Level 3); the
+  // room's hub is reached by the server, never by the page.
+  "connect-src 'self'",
   "media-src 'self' blob:",
   "worker-src 'self' blob:",
   "frame-ancestors 'none'",

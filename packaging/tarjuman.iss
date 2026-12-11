@@ -6,6 +6,13 @@
 #ifndef AppVersion
   #error Build the installer with "npm run package", not by compiling this script directly.
 #endif
+; x64compatible below and the download page of the virtual cable need Inno Setup 6.3.
+#if VER < EncodeVer(6,3,0)
+  #error Inno Setup 6.3 or newer is needed.
+#endif
+; Windows version resources take four numbers: a pre-release suffix such as -rc.1 is left out.
+#define NumericVersion Copy(AppVersion, 1, (Pos("-", AppVersion) > 0 ? Pos("-", AppVersion) - 1 : Len(AppVersion)))
+#define ProjectUrl "https://github.com/smafnan/Tarjuman"
 
 [Setup]
 ; Never change the AppId: Windows recognizes an update of the installed Tarjuman by it, and
@@ -14,8 +21,22 @@ AppId={{559B88D3-E9C6-4D06-9E4C-97DC28014536}
 AppName=Tarjuman
 AppVersion={#AppVersion}
 AppVerName=Tarjuman {#AppVersion}
-AppPublisher=Tarjuman
-VersionInfoVersion={#AppVersion}
+AppPublisher=Tarjuman contributors
+AppCopyright=Copyright (c) 2026 Tarjuman contributors. MIT License.
+; Shown under "Installed apps" and in the version details of the setup file.
+AppPublisherURL={#ProjectUrl}
+AppSupportURL={#ProjectUrl}/issues
+AppUpdatesURL={#ProjectUrl}/releases
+AppComments=Live voice interpreter for calls
+VersionInfoVersion={#NumericVersion}
+VersionInfoProductName=Tarjuman
+VersionInfoProductVersion={#NumericVersion}
+VersionInfoDescription=Tarjuman Setup
+VersionInfoCompany=Tarjuman contributors
+VersionInfoCopyright=Copyright (c) 2026 Tarjuman contributors
+LicenseFile={#LicenseFile}
+; Two setups at once would replace the same files.
+SetupMutex=TarjumanSetup,Global\TarjumanSetup
 ; For the person who runs it, without administrator rights: {autopf} is then
 ; %LOCALAPPDATA%\Programs. Only the optional virtual cable asks for approval.
 PrivilegesRequired=lowest
@@ -72,6 +93,11 @@ Type: filesandordirs; Name: "{localappdata}\Tarjuman"
 [Code]
 const
   CableDownload = 'https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip';
+  { The package is run with administrator rights, so only this exact file is accepted
+    (checked on 2026-12-10: 1,324,680 bytes, its VBCABLE_Setup_x64.exe signed by VB-Audio's
+    author). When VB-Audio changes the package, the download stops with a hash error and the
+    message below points to the manual installation. }
+  CableSha256 = 'bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90';
   CablePage = 'https://vb-audio.com/Cable/';
 
 var
@@ -136,7 +162,7 @@ begin
   if (CurPageID = wpReady) and WizardIsTaskSelected('vbcable') and not WizardSilent then
   begin
     DownloadPage.Clear;
-    DownloadPage.Add(CableDownload, 'vbcable.zip', '');
+    DownloadPage.Add(CableDownload, 'vbcable.zip', CableSha256);
     DownloadPage.Show;
     try
       try
@@ -144,8 +170,10 @@ begin
         CableDownloaded := True;
       except
         if not DownloadPage.AbortedByUser then
-          SuppressibleMsgBox('VB-CABLE could not be downloaded (' + GetExceptionMessage + ').' + #13#10#13#10 +
-            'Tarjuman is installed without it. You can install VB-CABLE later from ' + CablePage,
+          SuppressibleMsgBox('VB-CABLE could not be downloaded, or the downloaded file was not the expected one (' +
+            GetExceptionMessage + ').' + #13#10#13#10 +
+            'Tarjuman is installed without it. Install VB-CABLE yourself from ' + CablePage +
+            ' as the installation guide describes ({#ProjectUrl}/blob/main/docs/INSTALL.md), then restart the computer.',
             mbInformation, MB_OK, IDOK);
       end;
     finally

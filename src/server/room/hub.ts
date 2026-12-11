@@ -28,6 +28,14 @@ export interface HubHandlers {
   onClose(): void;
 }
 
+/**
+ * The longest a member counts as heard in the call without saying so again. While a member
+ * is heard, every other app stops listening to the call; an app that stopped answering in
+ * the middle of a sentence (a laptop gone to sleep) must not keep everyone deaf. No spoken
+ * sentence lasts this long.
+ */
+export const AUDIBLE_MAX_MS = 120_000;
+
 interface Member {
   connection: HubConnection;
   /** Null until the member has said hello. */
@@ -35,6 +43,8 @@ interface Member {
   /** Start of the minute that is being counted, and the messages in it. */
   minute: number;
   messages: number;
+  /** When the member last became heard in the call. */
+  audibleSince: number;
 }
 
 export class RoomHub {
@@ -62,7 +72,7 @@ export class RoomHub {
       room = new Set();
       this.rooms.set(code, room);
     }
-    const member: Member = { connection, info: null, minute: this.now(), messages: 0 };
+    const member: Member = { connection, info: null, minute: this.now(), messages: 0, audibleSince: 0 };
     room.add(member);
     const members = room;
 
@@ -74,6 +84,21 @@ export class RoomHub {
         else if (member.info) this.announce(members);
       },
     };
+  }
+
+  /** Ends every "heard in the call" older than AUDIBLE_MAX_MS. Called now and then by the server. */
+  expire(): void {
+    const now = this.now();
+    for (const room of this.rooms.values()) {
+      let changed = false;
+      for (const member of room) {
+        if (member.info?.audible && now - member.audibleSince > AUDIBLE_MAX_MS) {
+          member.info = { ...member.info, audible: false };
+          changed = true;
+        }
+      }
+      if (changed) this.announce(room);
+    }
   }
 
   private refuse(connection: HubConnection, message: string): null {
@@ -154,6 +179,7 @@ export class RoomHub {
       // Heard in the call only while in it.
       const audible = message.active && message.audible;
       if (info.active === message.active && info.audible === audible) return;
+      if (audible && !info.audible) member.audibleSince = now;
       member.info = { ...info, active: message.active, audible };
       this.announce(room);
       return;

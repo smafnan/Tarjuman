@@ -11,8 +11,10 @@
  *
  *   --skip-build     use the current dist/ as it is
  *   --stage-only     stop after staging and checking; prints the folder
+ *   --allow-dirty    build from uncommitted changes (a test build, never a release)
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
@@ -61,6 +63,31 @@ function npm(args, cwd) {
   const cli = process.env.npm_execpath;
   if (cli && cli.endsWith('.js')) run(process.execPath, [cli, ...args], { cwd });
   else run('npm', args, { cwd, shell: true });
+}
+
+/**
+ * A release is built from a commit, so that what was tested and what was shipped can be told
+ * apart and built again. A new file that is not committed counts too: it would ship unseen.
+ * What the build makes (dist/, release/) is ignored by git and does not show here.
+ */
+function checkCommitted() {
+  const status = spawnSync('git', ['status', '--porcelain'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  });
+  if (status.status !== 0) fail('git status failed: the installer is built from a git checkout.');
+  const changed = status.stdout.trim();
+  const commit = spawnSync('git', ['rev-parse', '--short', 'HEAD'], {
+    cwd: ROOT,
+    encoding: 'utf8',
+  }).stdout.trim();
+  if (changed && !options.has('--allow-dirty')) {
+    fail(
+      `These files have uncommitted changes:\n${changed}\n\n` +
+        'Commit them first, or pass --allow-dirty for a test build that is not released.',
+    );
+  }
+  console.log(`  from commit ${commit}${changed ? ', with uncommitted changes (test build)' : ''}`);
 }
 
 function checkPlatform() {
@@ -214,10 +241,25 @@ function knownSecrets() {
     if (typeof value === 'string' && value.length >= 16) values.add(value);
     else if (value && typeof value === 'object') Object.values(value).forEach(collect);
   };
-  const keysFile = path.join(ROOT, 'data', 'keys.json');
-  if (existsSync(keysFile)) collect(JSON.parse(readFileSync(keysFile, 'utf8')));
+  const secretName = /(_API_KEY|_KEY|_TOKEN|PASSWORD|SECRET)$/i;
+  // The project's key store, and the installed desktop app's, where a developer's own keys
+  // usually are.
+  const appFolder = process.env.APPDATA ? path.join(process.env.APPDATA, 'Tarjuman') : null;
+  for (const keysFile of [
+    path.join(ROOT, 'data', 'keys.json'),
+    appFolder && path.join(appFolder, 'keys.json'),
+  ]) {
+    if (keysFile && existsSync(keysFile)) collect(JSON.parse(readFileSync(keysFile, 'utf8')));
+  }
+  for (const envFile of [path.join(ROOT, '.env'), appFolder && path.join(appFolder, '.env')]) {
+    if (!envFile || !existsSync(envFile)) continue;
+    for (const line of readFileSync(envFile, 'utf8').split(/\r?\n/)) {
+      const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+      if (match && secretName.test(match[1])) collect(match[2].replace(/^(['"])(.*)\1$/, '$2'));
+    }
+  }
   for (const [name, value] of Object.entries(process.env)) {
-    if (/(_API_KEY|_KEY|_TOKEN|PASSWORD|SECRET)$/i.test(name)) collect(value);
+    if (secretName.test(name)) collect(value);
   }
   return [...values].map((value) => Buffer.from(value));
 }
@@ -254,11 +296,173 @@ function checkStage() {
   console.log(`  ${files} files, ${(bytes / 1024 / 1024).toFixed(1)} MB, no keys or settings among them`);
 }
 
-/** The version of the Electron that is installed, which is the one that gets packaged. */
+/**
+ * The version of the Electron that is installed, which is the one that gets packaged. It must
+ * be the one package.json pins: an older one left in node_modules would ship unnoticed.
+ */
 function electronVersion() {
   const file = path.join(ROOT, 'node_modules', 'electron', 'package.json');
-  if (!existsSync(file)) fail('Electron is not installed: run "npm install" first.');
-  return JSON.parse(readFileSync(file, 'utf8')).version;
+  if (!existsSync(file)) fail('Electron is not installed: run "npm ci" first.');
+  const installed = JSON.parse(readFileSync(file, 'utf8')).version;
+  const pinned = PKG.devDependencies?.electron;
+  if (installed !== pinned) {
+    fail(`Electron ${installed} is installed, but package.json pins ${pinned}: run "npm ci" first.`);
+  }
+  return installed;
+}
+
+const COPYRIGHT = 'Copyright (c) 2026 Tarjuman contributors';
+const LICENCE_FILE = /^(licen[cs]e|copying|notice)([.-][a-z0-9-]+)*(\.(md|txt|markdown))?$/i;
+/** Licence texts for packages that ship without one, from the projects themselves. */
+const NOTICES = path.join(ROOT, 'packaging', 'notices');
+const SUPPLIED = {
+  '@ricky0123/vad-web': ['vad-web.txt'],
+  'onnxruntime-web': ['onnxruntime.txt'],
+  'onnxruntime-common': ['onnxruntime.txt'],
+};
+const MIT = `Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.`;
+const ISC = `Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.`;
+
+/** Every package folder under a node_modules folder, nested ones included. */
+function* packageFolders(modules) {
+  if (!existsSync(modules)) return;
+  for (const entry of readdirSync(modules, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const full = path.join(modules, entry.name);
+    if (entry.name.startsWith('@')) {
+      for (const scoped of readdirSync(full, { withFileTypes: true })) {
+        if (scoped.isDirectory()) yield* withNested(path.join(full, scoped.name));
+      }
+    } else {
+      yield* withNested(full);
+    }
+  }
+}
+
+function* withNested(folder) {
+  if (existsSync(path.join(folder, 'package.json'))) yield folder;
+  yield* packageFolders(path.join(folder, 'node_modules'));
+}
+
+/** The packages whose code the web page's bundle holds, read from its source maps. */
+function webPackages() {
+  const names = new Set();
+  const assets = path.join(ROOT, 'dist', 'web');
+  for (const file of filesUnder(assets)) {
+    if (!file.endsWith('.js.map')) continue;
+    for (const source of JSON.parse(readFileSync(file, 'utf8')).sources ?? []) {
+      const at = source.lastIndexOf('node_modules/');
+      if (at < 0) continue;
+      const [first, second] = source.slice(at + 'node_modules/'.length).split('/');
+      names.add(first.startsWith('@') ? `${first}/${second}` : first);
+    }
+  }
+  // Fonts come in through the style sheets and the speech detection is copied as files
+  // (vite.config.ts): neither shows in the scripts' maps.
+  for (const file of filesUnder(path.join(ROOT, 'src', 'web'))) {
+    for (const match of readFileSync(file, 'utf8').matchAll(/['"](@fontsource[^/'"]*\/[^/'"]+)/g))
+      names.add(match[1]);
+  }
+  names.add('@ricky0123/vad-web');
+  names.add('onnxruntime-web');
+  return [...names].map((name) => path.join(ROOT, 'node_modules', ...name.split('/')));
+}
+
+function noticeOf(folder) {
+  const pkg = JSON.parse(readFileSync(path.join(folder, 'package.json'), 'utf8'));
+  const licence = typeof pkg.license === 'string' ? pkg.license : (pkg.license?.type ?? 'see the package');
+  const texts = readdirSync(folder)
+    .filter((name) => LICENCE_FILE.test(name) && statSync(path.join(folder, name)).isFile())
+    .map((name) => readFileSync(path.join(folder, name), 'utf8').trim());
+  for (const file of SUPPLIED[pkg.name] ?? [])
+    texts.push(readFileSync(path.join(NOTICES, file), 'utf8').trim());
+  if (texts.length === 0) {
+    const author = typeof pkg.author === 'string' ? pkg.author : pkg.author?.name;
+    const holder = author ? author.replace(/\s*[<(].*$/, '') : `the authors of ${pkg.name}`;
+    const template = { MIT, ISC }[licence];
+    texts.push(
+      template
+        ? `${licence} License\n\nCopyright (c) ${holder}\n\n${template}`
+        : `Licence: ${licence}. The package carries no licence text of its own.`,
+    );
+  }
+  const home =
+    typeof pkg.repository === 'string' ? pkg.repository : (pkg.repository?.url ?? pkg.homepage ?? '');
+  return {
+    key: `${pkg.name}@${pkg.version}`,
+    heading: `${pkg.name} ${pkg.version} (${licence})`,
+    home,
+    texts,
+  };
+}
+
+/**
+ * Tarjuman's own licence and the notices of everything it ships, next to Tarjuman.exe: the
+ * MIT, ISC, BSD and OFL licences of the bundled packages and fonts ask for their text to
+ * travel with the software. Electron's and Chromium's are already there (LICENSE and
+ * LICENSES.chromium.html).
+ */
+function writeNotices(folder) {
+  const seen = new Map();
+  const add = (packageFolder) => {
+    if (!existsSync(path.join(packageFolder, 'package.json'))) fail(`No package at ${packageFolder}.`);
+    const notice = noticeOf(packageFolder);
+    if (!seen.has(notice.key)) seen.set(notice.key, notice);
+  };
+  for (const packageFolder of packageFolders(path.join(STAGE, 'node_modules'))) add(packageFolder);
+  for (const packageFolder of webPackages()) add(packageFolder);
+  const line = '-'.repeat(72);
+  const sections = [...seen.values()]
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map((notice) =>
+      [line, notice.heading, notice.home, line, '', ...notice.texts].filter((part) => part !== '').join('\n'),
+    );
+  const silero = readFileSync(path.join(NOTICES, 'silero-vad.txt'), 'utf8').trim();
+  const text = [
+    `Third-party software in Tarjuman ${PKG.version}`,
+    '',
+    'Tarjuman is free software under the MIT License (LICENSE.Tarjuman.txt in this folder).',
+    'It includes the software listed below, each under its own licence. Electron and',
+    'Chromium: LICENSE and LICENSES.chromium.html in this folder. The speech detection model',
+    '(resources\\app.asar: dist/web/vad/silero_vad_v5.onnx) is the Silero VAD model:',
+    '',
+    silero,
+    '',
+    ...sections,
+    '',
+  ].join('\n');
+  writeFileSync(path.join(folder, 'THIRD-PARTY-NOTICES.txt'), text.replace(/\r?\n/g, '\r\n'));
+  writeFileSync(
+    path.join(folder, 'LICENSE.Tarjuman.txt'),
+    readFileSync(path.join(ROOT, 'LICENSE'), 'utf8').replace(/\r?\n/g, '\r\n'),
+  );
+  console.log(`  ${seen.size} packages, with the Silero VAD model, Electron and Chromium`);
 }
 
 async function packageApp() {
@@ -276,7 +480,13 @@ async function packageApp() {
     prune: false,
     icon: ICON,
     appVersion: PKG.version,
-    win32metadata: { CompanyName: 'Tarjuman', FileDescription: 'Tarjuman', ProductName: 'Tarjuman' },
+    // Otherwise the executable says "Copyright (C) 2015 GitHub, Inc.", Electron's own.
+    appCopyright: COPYRIGHT,
+    win32metadata: {
+      CompanyName: 'Tarjuman contributors',
+      FileDescription: 'Tarjuman, live voice interpreter',
+      ProductName: 'Tarjuman',
+    },
     // Next to the archive, where src/desktop/paths.ts looks for them.
     extraResource: [HELPER, ICON],
     overwrite: true,
@@ -402,6 +612,8 @@ async function lockAndCheck(exe) {
 async function main() {
   checkPlatform();
   const iscc = options.has('--stage-only') ? null : findIscc();
+  step('Checking the source');
+  checkCommitted();
 
   if (!options.has('--skip-build')) {
     step('Building the app');
@@ -421,6 +633,8 @@ async function main() {
   await stageIcon();
   step(`Packaging with Electron ${electronVersion()}`);
   const folder = await packageApp();
+  step('Writing the licence notices');
+  writeNotices(folder);
   step('Locking the fuses, then starting the packaged app once');
   await lockAndCheck(path.join(folder, 'Tarjuman.exe'));
   console.log('  it starts and serves its page from the archive, whose integrity it checks');
@@ -432,10 +646,14 @@ async function main() {
     `/DAppVersion=${PKG.version}`,
     `/DStagingDir=${folder}`,
     `/DOutputDir=${OUT}`,
+    `/DLicenseFile=${path.join(ROOT, 'LICENSE')}`,
     path.join(ROOT, 'packaging', 'tarjuman.iss'),
   ]);
   const installer = path.join(OUT, `Tarjuman-Setup-${PKG.version}.exe`);
-  console.log(`\nInstaller: ${installer} (${(statSync(installer).size / 1024 / 1024).toFixed(1)} MB)\n`);
+  // The checksum the release lists, so that a download can be checked against it.
+  const sha256 = createHash('sha256').update(readFileSync(installer)).digest('hex');
+  console.log(`\nInstaller: ${installer} (${(statSync(installer).size / 1024 / 1024).toFixed(1)} MB)`);
+  console.log(`SHA-256:   ${sha256}\n`);
 }
 
 await main();

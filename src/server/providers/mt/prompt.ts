@@ -114,12 +114,16 @@ const SPEAKER_LABEL = { me: 'Speaker A', them: 'Speaker B' } as const;
 /** The part of the request that changes with every utterance (everything except the words/audio). */
 export function buildContextBlock(job: TranslationJob): string {
   const lines: string[] = [];
-  if (job.meetingContext) lines.push(`Meeting: ${neutralize(job.meetingContext)}`, '');
+  // One line each: a description pasted from an invitation must not start lines of its own
+  // that read like further rules.
+  const oneLine = (value: string) => neutralize(value).replace(/\s+/g, ' ').trim();
+  if (job.meetingContext) lines.push(`Meeting: ${oneLine(job.meetingContext)}`, '');
   if (job.glossary.length > 0) {
     lines.push('Glossary:');
     for (const entry of job.glossary) {
+      const term = oneLine(entry.term);
       lines.push(
-        entry.translation ? `- ${entry.term} => ${entry.translation}` : `- ${entry.term} (keep unchanged)`,
+        entry.translation ? `- ${term} => ${oneLine(entry.translation)}` : `- ${term} (keep unchanged)`,
       );
     }
     lines.push('');

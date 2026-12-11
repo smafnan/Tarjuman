@@ -25,6 +25,14 @@ export interface HubConfig {
 
 export const HUB_HEALTH_APP = 'tarjuman-hub';
 
+/**
+ * Every member is asked this often whether it is still there, and dropped when it did not
+ * answer the last time. A laptop that went to sleep or lost its network closes nothing, and
+ * without this its member would stay in the room, perhaps marked as heard in the call, until
+ * the operating system gives the connection up, which can take hours.
+ */
+const HEARTBEAT_MS = 15_000;
+
 const hubEnv = z.object({
   HUB_PORT: z.coerce.number().int().min(1).max(65535).default(8790),
   /** Every interface by default: a hub that only this computer reaches is of no use. */
@@ -53,11 +61,15 @@ export function loadHubConfig(env: NodeJS.ProcessEnv = process.env): HubConfig {
 
 export async function buildHub(
   config: HubConfig,
-  options: { logger?: boolean | Record<string, unknown> } = {},
+  options: { logger?: boolean | Record<string, unknown>; heartbeatMs?: number } = {},
 ): Promise<{ app: FastifyInstance; hub: RoomHub }> {
   const hub = new RoomHub();
   const app = Fastify({ logger: options.logger ?? false, bodyLimit: 16 * 1024 });
   await app.register(fastifyWebsocket, { options: { maxPayload: ROOM_LIMITS.messageBytes } });
+  const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
+  const expiry = setInterval(() => hub.expire(), heartbeatMs);
+  expiry.unref();
+  app.addHook('onClose', async () => clearInterval(expiry));
 
   app.get('/api/health', async () => ({ ok: true, app: HUB_HEALTH_APP, ...hub.stats }));
 
@@ -83,10 +95,25 @@ export async function buildHub(
     if (!handlers) return;
     // Counts only: who said what in which room is nobody's business here.
     request.log.info(hub.stats, 'member connected');
+    let answered = true;
+    socket.on('pong', () => {
+      answered = true;
+    });
+    const heartbeat = setInterval(() => {
+      if (!answered) {
+        request.log.info('member did not answer; dropped');
+        socket.terminate();
+        return;
+      }
+      answered = false;
+      socket.ping();
+    }, heartbeatMs);
+    heartbeat.unref();
     socket.on('message', (data, isBinary) => {
       if (!isBinary) handlers.onMessage(data.toString());
     });
     socket.on('close', () => {
+      clearInterval(heartbeat);
       handlers.onClose();
       request.log.info(hub.stats, 'member left');
     });
