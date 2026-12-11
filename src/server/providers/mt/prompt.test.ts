@@ -7,6 +7,8 @@ import {
   answerOrder,
   arabicScriptRatio,
   buildAudioUserPrompt,
+  foreignScript,
+  lettersByScript,
   buildSystemPrompt,
   buildUserPrompt,
   looksLikeLanguage,
@@ -271,6 +273,60 @@ describe('parseInterpreterAnswer', () => {
   });
 });
 
+/** Urdu ("Okay، کیا ہم کل صبح مل سکتے ہیں؟") in Bengali letters, as recognizers sometimes write it. */
+const URDU_IN_BENGALI = 'Okay, ক্যায়া হম কল সুবহ মিল সকতে হ্যাঁয়?';
+
+describe('lettersByScript', () => {
+  it('counts letters per script, and nothing else', () => {
+    // Bengali vowel signs are marks, not letters; the tatweel counts as Arabic.
+    expect(lettersByScript(URDU_IN_BENGALI)).toEqual({ Latin: 4, Bengali: 18 });
+    expect(lettersByScript('Okay، کیا ہم کل صبح مل سکتے ہیں؟ شکـــریہ')).toEqual({ Latin: 4, Arabic: 27 });
+    expect(lettersByScript('हम कल Мы 12 👍')).toEqual({ Devanagari: 4, other: 2 });
+    expect(lettersByScript('… 12')).toEqual({});
+  });
+});
+
+describe('foreignScript', () => {
+  it.each([
+    // As people speak in a call: English words inside Urdu stay in Latin letters.
+    'Okay، کیا ہم کل صبح مل سکتے ہیں؟',
+    'آج کی meeting کچھ late شروع ہوئی لیکن agenda پورا ہو گیا',
+    'ہمیں نئے ملازمین کے لیے تربیت کا منصوبہ چاہیے',
+    // Vowel marks, Urdu digits and punctuation, the tatweel, ligatures.
+    'مُبارَک ہو، اَللّٰہ آپ کو خوش رکھے۔',
+    'قیمت ۱۲۵۰ روپے ہے، ٹھیک ہے؟',
+    'شکـــریہ',
+    'حضرت محمد ﷺ نے فرمایا',
+    // Names with accents, an emoji, an address, a symbol, and nothing but figures.
+    'Herr Müller اور Frau Weiß کل آئیں گے',
+    'بہت اچھا 👍',
+    'https://example.com/downloads پر دیکھیں',
+    'یہ 5 µm موٹا ہے',
+    '2026',
+    '',
+  ])('passes Urdu as it is written: %s', (text) => {
+    expect(foreignScript(text, 'ur')).toBeUndefined();
+  });
+
+  it.each([
+    [URDU_IN_BENGALI, 'Bengali'],
+    ['हम अगले हफ्ते मिलेंगे', 'Devanagari'],
+    ['ਅਸੀਂ ਅਗਲੇ ਹਫ਼ਤੇ ਮਿਲਾਂਗੇ', 'Gurmukhi'],
+    ['અમે આવતા અઠવાડિયે મળીશું', 'Gujarati'],
+    ['Мы встретимся на следующей неделе', 'another script'],
+    // One letter of another script in otherwise good Urdu is enough.
+    ['ہم اگلے ہفتے ملیں গে', 'Bengali'],
+  ])('finds the script Urdu was written in by mistake: %s', (text, script) => {
+    expect(foreignScript(text, 'ur')).toBe(script);
+  });
+
+  it('judges Urdu only: German and English have their own rules', () => {
+    expect(foreignScript(URDU_IN_BENGALI, 'de')).toBeUndefined();
+    expect(foreignScript('Grüße an Frau Dasgupta (দাশগুপ্ত)', 'de')).toBeUndefined();
+    expect(foreignScript('हम अगले हफ्ते मिलेंगे', 'en')).toBeUndefined();
+  });
+});
+
 describe('plausibleTranscript', () => {
   it('accepts code-switched speech, which is what the prompt asks the model to write down', () => {
     expect(plausibleTranscript('Next week Monday کو deployment ہے', 'ur')).toBe(true);
@@ -280,6 +336,7 @@ describe('plausibleTranscript', () => {
 
   it('rejects output that cannot be a transcript of that language', () => {
     expect(plausibleTranscript('हम अगले हफ्ते मिलेंगे', 'ur')).toBe(false);
+    expect(plausibleTranscript(URDU_IN_BENGALI, 'ur')).toBe(false);
     expect(plausibleTranscript('ہم اگلے ہفتے ملیں گے', 'de')).toBe(false);
   });
 
@@ -337,6 +394,15 @@ describe('a second recognizer as a second opinion', () => {
     expect(answer).toEqual({ skip: false, transcript: URDU, translations: { en: ENGLISH, de: GERMAN } });
     // ... and for a transcript the model left out although it translated.
     expect(audio({ skip: false, transcript: '', en: ENGLISH, de: GERMAN }, URDU).transcript).toBe(URDU);
+  });
+
+  it('stands in for a transcript in Bengali letters, and without one the answer is unusable', () => {
+    const answer = audio({ skip: false, transcript: URDU_IN_BENGALI, en: ENGLISH, de: GERMAN }, URDU);
+    expect(answer).toEqual({ skip: false, transcript: URDU, translations: { en: ENGLISH, de: GERMAN } });
+    // Then the chain tries the next recognizer, instead of showing letters nobody can read.
+    expect(
+      badResponse(() => audio({ skip: false, transcript: URDU_IN_BENGALI, en: ENGLISH, de: GERMAN })),
+    ).toContain('Urdu script');
   });
 
   it('does not replace a transcript that is usable', () => {
@@ -428,6 +494,7 @@ describe('looksLikeLanguage', () => {
     const source = 'Wir veröffentlichen nächste Woche die neue Version.';
     expect(looksLikeLanguage('Hum agle hafte naya version jari karenge.', 'ur', source)).toBe(false);
     expect(looksLikeLanguage('हम अगले हफ्ते नया Version जारी करेंगे।', 'ur', source)).toBe(false);
+    expect(looksLikeLanguage('হম অগলে হফতে নয়া Version জারি করেংগে।', 'ur', source)).toBe(false);
     expect(
       looksLikeLanguage('Microsoft Teams aur SharePoint.', 'ur', 'Microsoft Teams und SharePoint.'),
     ).toBe(false);

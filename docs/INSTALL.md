@@ -21,15 +21,16 @@ see the [README](../README.md).
 ## 1. Download
 
 Open the [latest release](https://github.com/smafnan/Tarjuman/releases/latest) and download
-`Tarjuman-Setup-<version>.exe` (for example `Tarjuman-Setup-2.2.1.exe`).
+`Tarjuman-Setup-<version>.exe` (for example `Tarjuman-Setup-2.2.2.exe`).
 
 Optional, to make sure the file is the one that was published: open PowerShell and run
 
 ```
-Get-FileHash "$env:USERPROFILE\Downloads\Tarjuman-Setup-2.2.1.exe" -Algorithm SHA256
+Get-FileHash "$env:USERPROFILE\Downloads\Tarjuman-Setup-*.exe" -Algorithm SHA256
 ```
 
-The long number it prints must be the same as the SHA-256 on the release page.
+The long number it prints next to the file you downloaded must be the same as the SHA-256 on
+the release page.
 
 ## 2. Install Tarjuman, and VB-CABLE with it
 

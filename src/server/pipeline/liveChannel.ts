@@ -1,7 +1,7 @@
 import { LANGUAGES, languageName, type LangCode } from '../../shared/languages';
 import type { LiveState } from '../../shared/protocol';
 import type { ChannelId } from '../../shared/settings';
-import { arabicScriptRatio } from '../providers/mt/prompt';
+import { arabicScriptRatio, lettersByScript } from '../providers/mt/prompt';
 import {
   ProviderError,
   type LiveEvents,
@@ -659,7 +659,12 @@ export class LiveChannel {
     if (verdict === 'wrong') {
       stretch.struck = true;
       this.strikes += 1;
-      this.logger.info({ channel: this.channel, strikes: this.strikes }, 'live model heard another language');
+      // Which letters it wrote tells a slip into another language (Latin for Urdu) from the
+      // right language in the wrong letters (Bengali), without logging a word of the meeting.
+      this.logger.info(
+        { channel: this.channel, strikes: this.strikes, letters: lettersByScript(stretch.heard) },
+        'live model heard another language',
+      );
       // Once is a slip. Twice in a row, and everything it says is wrong.
       if (this.strikes >= 2 && this.current) this.fail('language', 'wrong language', true);
     } else if (verdict === 'right') {

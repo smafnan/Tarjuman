@@ -705,6 +705,20 @@ describe('LiveChannel: a model that hears the wrong language', () => {
     return covered;
   }
 
+  it('logs which letters the model wrote when it misheard, and none of its words', async () => {
+    const r = rig(urdu);
+    await r.ready();
+    await stretch(r, 0, 'ক্যায়া হম কল সুবহ মিল সকতে হ্যাঁয়, okay?');
+    const strike = r.logged.find(
+      (entry) => (entry as [object, string])[1] === 'live model heard another language',
+    );
+    expect(strike).toEqual([
+      { channel: 'incoming', strikes: 1, letters: { Bengali: 18, Latin: 4 } },
+      expect.any(String),
+    ]);
+    expect(JSON.stringify(r.logged)).not.toMatch(/okay|সুবহ/);
+  });
+
   it('does not count a stretch it misheard as covered, and gives up after two in a row', async () => {
     const r = rig(urdu);
     await r.ready();

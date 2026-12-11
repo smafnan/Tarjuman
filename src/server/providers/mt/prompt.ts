@@ -260,7 +260,19 @@ function readFlag(value: unknown): boolean {
 }
 
 const ARABIC_SCRIPT_CHAR = /\p{Script=Arabic}/u;
-const DEVANAGARI = /[\u0900-\u097f]/u;
+/**
+ * The letters Urdu is written in: Arabic script (extensions, so that the tatweel, which
+ * Arabic shares with other scripts, counts too), and Latin for the English words and names
+ * mixed into it. Common holds the few letters that belong to no script, such as the micro sign.
+ */
+const URDU_LETTER = /[\p{Script_Extensions=Arabic}\p{Script_Extensions=Latin}\p{Script=Common}]/u;
+/** The scripts recognizers write Urdu in when they slip: those of the neighbouring languages. */
+const SLIP_SCRIPTS: ReadonlyArray<readonly [string, RegExp]> = [
+  ['Devanagari', /\p{Script=Devanagari}/u],
+  ['Bengali', /\p{Script=Bengali}/u],
+  ['Gurmukhi', /\p{Script=Gurmukhi}/u],
+  ['Gujarati', /\p{Script=Gujarati}/u],
+];
 const LETTER = /\p{L}/gu;
 const WORD = /[\p{L}\p{M}]+/gu;
 const WORD_OR_NUMBER = /[\p{L}\p{M}\p{N}]+/gu;
@@ -278,6 +290,42 @@ function letterCounts(text: string): { letters: number; arabic: number } {
     if (ARABIC_SCRIPT_CHAR.test(letter)) arabic++;
   }
   return { letters, arabic };
+}
+
+/**
+ * For Urdu: the script of the first letter in `text` that Urdu is never written in, or
+ * undefined when there is none. A recognizer that slips writes Urdu in the letters of a
+ * neighbouring language ("ক্যায়া হম কল মিল সকতে হ্যাঁয়" is Urdu in Bengali letters), which
+ * nobody who reads Urdu can read and no Urdu voice can speak. Digits, punctuation and symbols
+ * are not letters and pass. Always undefined for the other languages: one stray letter says
+ * nothing about German or English, whose script rules work on shares instead.
+ */
+export function foreignScript(text: string, lang: LangCode): string | undefined {
+  if (LANGUAGES[lang].script !== 'Arab') return undefined;
+  for (const letter of text.match(LETTER) ?? []) {
+    if (URDU_LETTER.test(letter)) continue;
+    return SLIP_SCRIPTS.find(([, pattern]) => pattern.test(letter))?.[0] ?? 'another script';
+  }
+  return undefined;
+}
+
+const SCRIPTS_BY_NAME: ReadonlyArray<readonly [string, RegExp]> = [
+  ['Arabic', /\p{Script_Extensions=Arabic}/u],
+  ['Latin', /\p{Script=Latin}/u],
+  ...SLIP_SCRIPTS,
+];
+
+/**
+ * How many letters of `text` are in which script ({ Bengali: 21, Latin: 4 }). For a log line
+ * that has to say what a model wrote without repeating a word of it.
+ */
+export function lettersByScript(text: string): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const letter of text.match(LETTER) ?? []) {
+    const script = SCRIPTS_BY_NAME.find(([, pattern]) => pattern.test(letter))?.[0] ?? 'other';
+    counts[script] = (counts[script] ?? 0) + 1;
+  }
+  return counts;
 }
 
 /** Share of letters that are in Arabic script, 0..1 (1 for text without letters). */
@@ -316,7 +364,7 @@ function ownWords(text: string, sourceText: string): string[] {
  */
 export function looksLikeLanguage(text: string, lang: LangCode, sourceText = ''): boolean {
   if (LANGUAGES[lang].script === 'Arab') {
-    if (DEVANAGARI.test(text)) return false;
+    if (foreignScript(text, lang)) return false;
     const { letters, arabic } = letterCounts(ownWords(text, sourceText).join(' '));
     // Nothing of its own (numbers, or names only): nothing to judge.
     return letters === 0 || arabic / letters >= 0.3;
@@ -484,14 +532,14 @@ function isRomanUrdu(text: string): boolean {
 /**
  * Is `text` acceptable as a TRANSCRIPT of speech in `lang`? Much more lenient than for a
  * translation: people switch languages mid-sentence, and an Urdu speaker may say a whole
- * sentence in English. Only output that cannot be right is rejected: Urdu in Devanagari
- * (the recognizer slipped into Hindi) or spelled out in Latin letters (a multimodal model
- * does that for about one Urdu utterance in five when left to itself), or a Latin-script
- * language written in Arabic script.
+ * sentence in English. Only output that cannot be right is rejected: Urdu with letters of
+ * another script (Devanagari when the recognizer slipped into Hindi, Bengali, ...) or spelled
+ * out in Latin letters (a multimodal model does that for about one Urdu utterance in five
+ * when left to itself), or a Latin-script language written in Arabic script.
  */
 export function plausibleTranscript(text: string, lang: LangCode): boolean {
   if (!/\p{L}/u.test(text)) return true;
-  if (LANGUAGES[lang].script === 'Arab') return !DEVANAGARI.test(text) && !isRomanUrdu(text);
+  if (LANGUAGES[lang].script === 'Arab') return !foreignScript(text, lang) && !isRomanUrdu(text);
   return arabicScriptRatio(text) <= 0.5;
 }
 

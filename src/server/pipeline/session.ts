@@ -36,7 +36,7 @@ import type {
   TranslationJob,
   TtsProvider,
 } from '../providers/types';
-import { translationDefect } from '../providers/mt/prompt';
+import { foreignScript, translationDefect } from '../providers/mt/prompt';
 import { RoomLink, type RoomConnector, type RoomJoin } from '../room/link';
 import { judgeTranscript } from './hallucination';
 import { LiveChannel, type LiveTimers } from './liveChannel';
@@ -629,7 +629,11 @@ export class InterpreterSession {
     );
   }
 
-  /** What a quick recognizer writes for `pcm`. Never rejects: no opinion is ''. */
+  /**
+   * What a quick recognizer writes for `pcm`. Never rejects: no opinion is ''. An opinion in
+   * the letters of another script is none: shown to the model, it would draw the model's own
+   * transcript into those letters.
+   */
   private askOpinion(pcm: Int16Array, language: LangCode, signal: AbortSignal): Promise<string> {
     const roles = this.chains.recognizers;
     if (!roles) return Promise.resolve('');
@@ -650,7 +654,10 @@ export class InterpreterSession {
         },
       )
       .then(
-        (run) => normalizeTranscript(run.value.text).slice(0, LIMITS.maxTextChars),
+        (run) => {
+          const text = normalizeTranscript(run.value.text).slice(0, LIMITS.maxTextChars);
+          return foreignScript(text, language) ? '' : text;
+        },
         () => '',
       );
   }

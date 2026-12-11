@@ -436,7 +436,14 @@ describe('judgeTranscript', () => {
 
   it('drops text in the wrong script for the channel, and an echoed prompt', () => {
     expect(kept('हम अगले हफ्ते मिलेंगे', 'ur')).toBe(false);
+    expect(judgeTranscript('Okay, ক্যায়া হম কল সুবহ মিল সকতে হ্যাঁয়?', evidence('ur', {}, 4_000))).toEqual({
+      keep: false,
+      reason: 'hallucination',
+      detail: 'wrong script (Bengali)',
+    });
     expect(kept('ہم اگلے ہفتے ملیں گے', 'de')).toBe(false);
+    // Urdu with English mixed in, as people speak in a call, is what was said.
+    expect(kept('آج کی meeting کچھ late شروع ہوئی لیکن agenda پورا ہو گیا', 'ur')).toBe(true);
     // Only Whisper is given the prompt, and Whisper reports confidence: without any signal
     // the rule does not apply (see the prompt-echo tests next to the filter).
     const signals = { noSpeechProb: 0.1, avgLogProb: -0.3 };

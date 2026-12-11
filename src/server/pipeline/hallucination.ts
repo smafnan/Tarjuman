@@ -1,6 +1,6 @@
 import type { LangCode } from '../../shared/languages';
 import type { DropReason } from '../../shared/protocol';
-import { arabicScriptRatio } from '../providers/mt/prompt';
+import { arabicScriptRatio, foreignScript } from '../providers/mt/prompt';
 import {
   buildWhisperPrompt,
   compressionRatioLimit,
@@ -381,10 +381,12 @@ export function judgeTranscript(transcript: string, evidence: TranscriptEvidence
     return { keep: false, reason: 'hallucination', detail: 'recognizer echoed its prompt' };
   }
 
-  // Urdu audio transcribed in Devanagari, or German audio in Arabic script, means the recognizer
-  // slipped into another language. (Latin text on the Urdu channel is fine: English is mixed in.)
-  if (evidence.lang === 'ur' && /[\u0900-\u097f]/u.test(text)) {
-    return { keep: false, reason: 'hallucination', detail: 'wrong script (Devanagari)' };
+  // Urdu audio transcribed in the letters of another script (Devanagari, Bengali, ...), or
+  // German audio in Arabic script, means the recognizer slipped into another language. (Latin
+  // text on the Urdu channel is fine: English is mixed in.)
+  const foreign = foreignScript(text, evidence.lang);
+  if (foreign) {
+    return { keep: false, reason: 'hallucination', detail: `wrong script (${foreign})` };
   }
   if (evidence.lang !== 'ur' && /\p{L}/u.test(text) && arabicScriptRatio(text) > 0.5) {
     return { keep: false, reason: 'hallucination', detail: 'wrong script (Arabic)' };

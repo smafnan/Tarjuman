@@ -4,6 +4,23 @@ What changed in each released version of Tarjuman. Versions follow
 [Semantic Versioning](https://semver.org/); the format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.2.2] - 2026-12-11
+
+### Fixed
+
+- Urdu written in the letters of another script is no longer accepted. In a test call a
+  recognizer wrote an Urdu sentence in Bengali letters, and only Hindi letters were caught.
+  Now any letter outside Arabic script and Latin (for the English mixed into Urdu) counts as
+  the wrong script: the other recognizer's text stands in and the translation is kept, or the
+  next recognizer is asked. Such text is never passed on as a hint either. German and English
+  are judged as before.
+
+### Added
+
+- When the live engine takes what it heard for another language, the log says how many letters
+  of each script it wrote (for example 18 Bengali, 4 Latin), never the words, so that the cause
+  can be found.
+
 ## [2.2.1] - 2026-12-11
 
 A review of the whole project before delivery: security, installer, code, accessibility and
@@ -65,5 +82,6 @@ The first public release.
   own language.
 - Live and sentence engines per side; Urdu, German and English in all six directions.
 
+[2.2.2]: https://github.com/smafnan/Tarjuman/compare/v2.2.1...v2.2.2
 [2.2.1]: https://github.com/smafnan/Tarjuman/compare/v2.2.0...v2.2.1
 [2.2.0]: https://github.com/smafnan/Tarjuman/releases/tag/v2.2.0
