@@ -31,7 +31,7 @@ export interface WindowsAcl {
 
 /**
  * SDDL writes two accounts of this computer as abbreviations: its built-in Administrator
- * (LA, RID 500, the account GitHub's Windows machines run as) and its built-in Guest (LG,
+ * (LA, RID 500, the account hosted Windows build machines run as) and its built-in Guest (LG,
  * RID 501). They are spelled out with the computer's own SID prefix, taken from the owner's
  * SID, so that an entry can be compared with the owner.
  */

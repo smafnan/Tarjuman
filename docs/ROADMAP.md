@@ -94,7 +94,7 @@ What the measurements point to:
   Microsoft's route for that (a real-time media bot) requires a C#/.NET service on Windows
   in Azure and tenant-admin consent; Azure Communication Services is the alternative.
 - More language pairs: adding one is a registry entry, voices and a few phrases (see
-  [AGENTS.md](../AGENTS.md)).
+  [CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 ## Not planned
 

@@ -3,4 +3,6 @@ node_modules
 coverage
 package-lock.json
 src/web/public/vad
-.impeccable
+# Local working folders of editors and tools; the workflow files are checked.
+/.*/
+!/.github/

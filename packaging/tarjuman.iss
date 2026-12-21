@@ -1,7 +1,7 @@
 ; Tarjuman for Windows: one installer with the desktop app, which is Electron with Tarjuman's
 ; code in an archive, its audio helper and its icon. Built by "npm run package"
 ; (scripts/package.mjs), which packages the app and passes AppVersion, StagingDir (the app
-; folder with Tarjuman.exe in it) and OutputDir.
+; folder with Tarjuman.exe in it), OutputDir and ProjectUrl.
 
 #ifndef AppVersion
   #error Build the installer with "npm run package", not by compiling this script directly.
@@ -12,7 +12,12 @@
 #endif
 ; Windows version resources take four numbers: a pre-release suffix such as -rc.1 is left out.
 #define NumericVersion Copy(AppVersion, 1, (Pos("-", AppVersion) > 0 ? Pos("-", AppVersion) - 1 : Len(AppVersion)))
-#define ProjectUrl "https://github.com/smafnan/Tarjuman"
+; The project's address: the "origin" of the checkout (scripts/projectUrl.mjs). Without one the
+; setup names no address.
+#ifndef ProjectUrl
+  #define ProjectUrl ""
+#endif
+#define GuideNote (ProjectUrl != "" ? " (" + ProjectUrl + "/blob/main/docs/INSTALL.md)" : "")
 
 [Setup]
 ; Never change the AppId: Windows recognizes an update of the installed Tarjuman by it, and
@@ -24,9 +29,11 @@ AppVerName=Tarjuman {#AppVersion}
 AppPublisher=Tarjuman contributors
 AppCopyright=Copyright (c) 2026 Tarjuman contributors. MIT License.
 ; Shown under "Installed apps" and in the version details of the setup file.
+#if ProjectUrl != ""
 AppPublisherURL={#ProjectUrl}
 AppSupportURL={#ProjectUrl}/issues
 AppUpdatesURL={#ProjectUrl}/releases
+#endif
 AppComments=Live voice interpreter for calls
 VersionInfoVersion={#NumericVersion}
 VersionInfoProductName=Tarjuman
@@ -173,7 +180,7 @@ begin
           SuppressibleMsgBox('VB-CABLE could not be downloaded, or the downloaded file was not the expected one (' +
             GetExceptionMessage + ').' + #13#10#13#10 +
             'Tarjuman is installed without it. Install VB-CABLE yourself from ' + CablePage +
-            ' as the installation guide describes ({#ProjectUrl}/blob/main/docs/INSTALL.md), then restart the computer.',
+            ' as the installation guide describes{#GuideNote}, then restart the computer.',
             mbInformation, MB_OK, IDOK);
       end;
     finally

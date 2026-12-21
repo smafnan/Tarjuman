@@ -226,7 +226,7 @@ Tarjuman is an instrument, not a page. A carbon ground under fine still grain ca
 
 Everything else serves reading during a live call. Structure is drawn with 1px hairlines as rules between things, the way a column is ruled, and the names of things are set in small, wide, spaced capitals like the lettering on a control desk. Captions are the largest text below the console and always the most legible. Motion is slow and exponential: things arrive out of the dark, fading in where they stand, nothing bounces, and with reduced motion everything is still. Dark is the design; "Daylight" is a light variant chosen in the settings, produced by the same tokens through `light-dark()`.
 
-The system refuses both of its earlier selves: the neon "AI studio" of purple glows, gradient ribbons and glass, and the pale editorial page. The owner's words for this world were "dark and futuristic", "slow appearing animations, motion graphics, transitions and hover effects", "clean cool", and nothing that reads as a generated template.
+The system refuses both of its earlier selves: the neon look of purple glows, gradient ribbons and glass, and the pale editorial page. The owner's words for this world were "dark and futuristic", "slow appearing animations, motion graphics, transitions and hover effects", "clean cool", and nothing that reads as a stock template.
 
 **Key Characteristics:**
 
@@ -439,7 +439,7 @@ The masthead is a rule across the top: the mark (the letter ت with its two dots
 
 ### Don't:
 
-- **Don't** bring back the neon "AI studio": purple glows, gradient ribbons, glass or backdrop blur. The owner asked for nothing that reads as generated effects.
+- **Don't** bring back the neon look: purple glows, gradient ribbons, glass or backdrop blur. The owner asked for nothing that reads as stock effects.
 - **Don't** bring back the pale editorial page as the default; the owner rejected it, and light exists only as the Daylight variant of these same tokens.
 - **Don't** make a voice glow, bloom or blur. Gradients here are tools (a sweep fill, a travelling light on a line, a fade under a pinned head, the stroke of the surface), never decoration.
 - **Don't** use pills or large radii; the only round things are points of state.

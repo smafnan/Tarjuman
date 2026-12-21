@@ -611,7 +611,7 @@ a Node script, not `NAME=value command`, which does not work in every shell.
 `?demo=1&state=room` a meeting in a room without the sample's errors (the screenshots in this
 file come from it).
 Configuration is described in [.env.example](.env.example); conventions for contributors
-in [AGENTS.md](AGENTS.md). A `Dockerfile` and `docker-compose.yml` are included for
+in [CONTRIBUTING.md](CONTRIBUTING.md). A `Dockerfile` and `docker-compose.yml` are included for
 running the server elsewhere. An access token is then mandatory, browsers require HTTPS
 for the microphone on anything but `localhost`, and behind a reverse proxy `PUBLIC_ORIGIN`
 must be set to the address people open.

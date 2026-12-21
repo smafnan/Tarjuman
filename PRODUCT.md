@@ -1,10 +1,5 @@
 # Product
 
-<!-- impeccable:product-schema 1 -->
-
-Inferred on 2026-11-26 from README.md, AGENTS.md and docs/ARCHITECTURE.md; the owner asked to skip the
-interview. Correct anything that is wrong.
-
 ## Platform
 
 web
@@ -51,7 +46,7 @@ chain: no account, keys stay local, nothing is logged.
 - Name: Tarjuman (ترجمان, "interpreter"). Mark: the letter ت with its two dots, one per voice.
 - A warm colour is the user's own voice and a cold one the other side, everywhere the two appear.
 - The owner wants the interface dark and futuristic, with slow arrivals, motion graphics and
-  hover behaviour, and nothing that reads as a generated template (2026-11-26).
+  hover behaviour, and nothing that reads as a stock template (2026-11-26).
 
 ## Evidence on Hand
 

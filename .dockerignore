@@ -1,11 +1,11 @@
 node_modules
 dist
 data
+# Everything local or about the repository itself: .git, settings of editors and tools.
+.*
 .env
 .env.*
 !.env.example
-.git
-.github
 coverage
 test-results
 playwright-report
@@ -13,4 +13,3 @@ docs
 *.log
 release
 Tarjuman
-.impeccable

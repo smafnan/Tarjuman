@@ -221,7 +221,7 @@ describe('KeyStore file protection', () => {
       await writeFile(file, '{}');
       const icacls = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe');
       // Everyone, Authenticated Users, Users: as some folders and tools hand them out. SYSTEM and
-      // the Administrators as well, which is what new files get on GitHub's Windows machines.
+      // the Administrators as well, which is what new files get on hosted Windows build machines.
       await run(icacls, [
         file,
         '/grant',

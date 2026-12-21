@@ -30,6 +30,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { projectUrl } from './projectUrl.mjs';
+
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PKG = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const WORK = path.join(os.tmpdir(), 'tarjuman-package');
@@ -88,6 +90,12 @@ function checkCommitted() {
     );
   }
   console.log(`  from commit ${commit}${changed ? ', with uncommitted changes (test build)' : ''}`);
+}
+
+/** The address the setup shows: where this checkout comes from, or none. */
+function originUrl() {
+  const origin = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: ROOT, encoding: 'utf8' });
+  return origin.status === 0 ? projectUrl(origin.stdout) : '';
 }
 
 function checkPlatform() {
@@ -647,6 +655,7 @@ async function main() {
     `/DStagingDir=${folder}`,
     `/DOutputDir=${OUT}`,
     `/DLicenseFile=${path.join(ROOT, 'LICENSE')}`,
+    `/DProjectUrl=${originUrl()}`,
     path.join(ROOT, 'packaging', 'tarjuman.iss'),
   ]);
   const installer = path.join(OUT, `Tarjuman-Setup-${PKG.version}.exe`);

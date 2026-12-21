@@ -20,7 +20,7 @@ see the [README](../README.md).
 
 ## 1. Download
 
-Open the [latest release](https://github.com/smafnan/Tarjuman/releases/latest) and download
+Open the [latest release](../../../releases/latest) and download
 `Tarjuman-Setup-<version>.exe` (for example `Tarjuman-Setup-2.2.2.exe`).
 
 Optional, to make sure the file is the one that was published: open PowerShell and run

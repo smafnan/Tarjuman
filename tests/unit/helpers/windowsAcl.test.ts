@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { entriesBeyondOwner, parseSddl } from './windowsAcl';
 
-/** The account GitHub's Windows machines run as: the built-in Administrator (RID 500). */
+/** The account hosted Windows build machines run as: the built-in Administrator (RID 500). */
 const BUILT_IN_ADMIN = 'S-1-5-21-3414932011-3134797172-3625386099-500';
 const ORDINARY_USER = 'S-1-5-21-1945871963-807122476-3665612601-1001';
 

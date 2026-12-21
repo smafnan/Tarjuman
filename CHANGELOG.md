@@ -4,6 +4,14 @@ What changed in each released version of Tarjuman. Versions follow
 [Semantic Versioning](https://semver.org/); the format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- The conventions for contributors are in `CONTRIBUTING.md`.
+- The project address that the Windows setup shows is no longer fixed in the script: it is the
+  `origin` of the checkout the setup is built from. The app itself does not change.
+
 ## [2.2.3] - 2026-12-11
 
 ### Fixed
@@ -94,7 +102,8 @@ The first public release.
   own language.
 - Live and sentence engines per side; Urdu, German and English in all six directions.
 
-[2.2.3]: https://github.com/smafnan/Tarjuman/compare/v2.2.2...v2.2.3
-[2.2.2]: https://github.com/smafnan/Tarjuman/compare/v2.2.1...v2.2.2
-[2.2.1]: https://github.com/smafnan/Tarjuman/compare/v2.2.0...v2.2.1
-[2.2.0]: https://github.com/smafnan/Tarjuman/releases/tag/v2.2.0
+[Unreleased]: ../../compare/v2.2.3...HEAD
+[2.2.3]: ../../compare/v2.2.2...v2.2.3
+[2.2.2]: ../../compare/v2.2.1...v2.2.2
+[2.2.1]: ../../compare/v2.2.0...v2.2.1
+[2.2.0]: ../../releases/tag/v2.2.0
