@@ -681,6 +681,7 @@ describe('LiveChannel: a model that hears the wrong language', () => {
   const urdu = { sourceLang: 'ur', targetLang: 'de' } as const;
   const LATIN = 'We will release the new version next week. ';
   const URDU = 'ہم اگلے ہفتے نیا ورژن جاری کریں گے۔ ';
+  const URDU_IN_DEVANAGARI = 'हम अगले हफ्ते नया वर्ज़न जारी करेंगे। ';
 
   it('judges by the script of what was heard, and not from a few letters', () => {
     expect(judgeHeardLanguage(LATIN, 'ur')).toBe('wrong');
@@ -690,6 +691,10 @@ describe('LiveChannel: a model that hears the wrong language', () => {
     expect(judgeHeardLanguage(URDU, 'en')).toBe('wrong');
     expect(judgeHeardLanguage(LATIN, 'en')).toBe('right');
     expect(judgeHeardLanguage('Okay, yes.', 'ur')).toBe('unknown');
+    // Urdu in the Hindi spelling is understood, but a few such words do not make English Urdu.
+    expect(judgeHeardLanguage(URDU_IN_DEVANAGARI, 'ur')).toBe('right');
+    expect(judgeHeardLanguage(`${URDU_IN_DEVANAGARI} Microsoft Teams`, 'ur')).toBe('right');
+    expect(judgeHeardLanguage(`${LATIN} ${LATIN} हम कल`, 'ur')).toBe('wrong');
     expect(judgeHeardLanguage('… 12 34', 'de')).toBe('unknown');
   });
 
@@ -729,6 +734,15 @@ describe('LiveChannel: a model that hears the wrong language', () => {
     expect(r.states.at(-1)).toBe(
       'unavailable: The live model did not recognise the language being spoken (Urdu). Each sentence is interpreted once it has ended; live is tried again in 30 seconds.',
     );
+  });
+
+  it('keeps interpreting when the model writes Urdu in the Hindi spelling', async () => {
+    const r = rig(urdu);
+    await r.ready();
+    for (let index = 0; index < 3; index++) expect(await stretch(r, 0, URDU_IN_DEVANAGARI)).toBe(true);
+    expect(r.states.at(-1)).toBe('ready');
+    expect(r.session(0).closed).toBe(false);
+    expect(JSON.stringify(r.logged)).not.toMatch(/another language/);
   });
 
   it('forgets a slip when the next stretch is heard right', async () => {

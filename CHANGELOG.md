@@ -6,6 +6,14 @@ What changed in each released version of Tarjuman. Versions follow
 
 ## [Unreleased]
 
+## [2.2.4] - 2026-12-22
+
+### Fixed
+
+- The live voice no longer pauses for 30 seconds when the live engine writes down Urdu in Hindi
+  letters. It had understood the words and translated them correctly, but the letters were taken
+  for another language. English spoken on the Urdu side still counts as another language.
+
 ### Changed
 
 - The conventions for contributors are in `CONTRIBUTING.md`.
@@ -102,7 +110,8 @@ The first public release.
   own language.
 - Live and sentence engines per side; Urdu, German and English in all six directions.
 
-[Unreleased]: ../../compare/v2.2.3...HEAD
+[Unreleased]: ../../compare/v2.2.4...HEAD
+[2.2.4]: ../../compare/v2.2.3...v2.2.4
 [2.2.3]: ../../compare/v2.2.2...v2.2.3
 [2.2.2]: ../../compare/v2.2.1...v2.2.2
 [2.2.1]: ../../compare/v2.2.0...v2.2.1

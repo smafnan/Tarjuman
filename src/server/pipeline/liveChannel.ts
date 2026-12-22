@@ -165,13 +165,16 @@ function sameLanguages(a: LiveLanguages, b: LiveLanguages): boolean {
  * Whether what the model heard is in the script of the language being spoken. `wrong`: Latin
  * letters for Urdu, Arabic letters for German or English. A model that guessed the wrong
  * language writes its transcript in that language, and translates nonsense from it.
+ * Devanagari is right for Urdu: spoken Urdu and Hindi are close to one language, and the model
+ * that writes the Hindi spelling has understood the words and translates them correctly.
  * `unknown`: too few letters to tell.
  */
 export function judgeHeardLanguage(heard: string, sourceLang: LangCode): 'right' | 'wrong' | 'unknown' {
   if ((heard.match(/\p{L}/gu) ?? []).length < MIN_LETTERS_TO_JUDGE) return 'unknown';
-  const ratio = arabicScriptRatio(heard);
-  const wrong = LANGUAGES[sourceLang].script === 'Arab' ? ratio < 0.5 : ratio > 0.5;
-  return wrong ? 'wrong' : 'right';
+  if (LANGUAGES[sourceLang].script !== 'Arab') return arabicScriptRatio(heard) > 0.5 ? 'wrong' : 'right';
+  const { Arabic = 0, Devanagari = 0, ...others } = lettersByScript(heard);
+  const foreign = Object.values(others).reduce((sum, count) => sum + count, 0);
+  return Arabic + Devanagari < foreign ? 'wrong' : 'right';
 }
 
 /** Whether a piece of the voice can be heard: some window of it is louder than the threshold. */
